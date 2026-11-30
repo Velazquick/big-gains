@@ -6,7 +6,7 @@ import { installLocalStorageFixture } from './fixtures/local-storage.js';
 import { createSyncSafetyFixture } from './helpers/sync-safety.mjs';
 import { clickCentered, waitForAppRuntime } from './helpers/app.js';
 
-const RELEASE = 'v123-reliability-completion';
+const RELEASE = 'v124-workout-receipt';
 const V103 = 'v103-rc-hardening-pass-1';
 function aggregatePwaFailures(errors, label) {
   // Playwright serializes message/stack/cause, not AggregateError.errors.
