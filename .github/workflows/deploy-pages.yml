@@ -19,6 +19,8 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      PAGES_ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
     steps:
       - name: Check out tested commit
         uses: actions/checkout@v7
@@ -118,13 +120,55 @@ jobs:
         uses: actions/configure-pages@v6
 
       - name: Upload static site artifact
+        id: upload
         uses: actions/upload-pages-artifact@v5
         with:
+          name: ${{ env.PAGES_ARTIFACT_NAME }}
           path: .
+
+      # The artifact can take time to appear in the listing used by deploy-pages.
+      - name: Allow Pages artifact to become visible
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: |
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo '::error::Pages upload did not return a valid artifact ID.'
+            exit 1
+          fi
+          sleep 5
+
+      - name: Check that the uploaded Pages artifact is available
+        id: check_artifact
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ steps.upload.outputs.artifact_id }}
+          path: ${{ runner.temp }}/pages-artifact-check
+          skip-decompress: true
+
+      - name: Wait before retrying the artifact check
+        if: steps.check_artifact.outcome == 'failure'
+        run: sleep 30
+
+      - name: Retry the Pages artifact check
+        id: retry_artifact
+        if: steps.check_artifact.outcome == 'failure'
+        timeout-minutes: 1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ steps.upload.outputs.artifact_id }}
+          path: ${{ runner.temp }}/pages-artifact-retry
+          skip-decompress: true
 
       - name: Deploy to GitHub Pages
         id: deployment
+        if: steps.check_artifact.outcome == 'success' || steps.retry_artifact.outcome == 'success'
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT_NAME }}
 
       - name: Verify served Strength Goal release and assets (read-only)
+        if: steps.deployment.outcome == 'success'
         run: node scripts/verify-strength-deployment.mjs
