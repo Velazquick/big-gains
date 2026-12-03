@@ -309,26 +309,25 @@ function recordedReceiptField(source,field){
   return value===0&&!field.mayBeZero?null:value;
 }
 function formatHistoricalSet(exercise,set){
-  const source=statePersistenceApi.recordedValues(set);
   const measurement=exerciseCatalog.measurementFor(exercise);
   const fields=exerciseCatalog.inputFieldsFor(exercise);
   const reps=fields.find(field=>field.name==='reps');
   const measurements=fields.filter(field=>field!==reps).map(field=>{
-    const value=recordedReceiptField(source,field);
+    const value=recordedReceiptField(set,field);
     return {field,value};
   });
   const values=measurements.map(({field,value})=>value===null
     ?`${({weight:'Load',distance:'Distance',duration:'Duration'})[field.name]} not recorded`
     :formatLoggedField(field,value,measurement));
   const additionalValues=['distance','duration'].filter(name=>!fields.some(field=>field.name===name)).flatMap(name=>{
-    const value=recordedReceiptField(source,{name});
+    const value=recordedReceiptField(set,{name});
     if(value===null)return [];
-    if(name==='duration'&&source.duration==null)return [`Duration ${value} sec`];
+    if(name==='duration'&&set.duration==null)return [`Duration ${value} sec`];
     return [`${name==='distance'?'Distance':'Duration'} ${value} (unit unavailable)`];
   });
   if(!measurement){
     // Keep the entered facts for unresolvable names without assigning a catalog model.
-    const load=recordedReceiptNumber(source.weight),repetitions=recordedReceiptField(source,reps);
+    const load=recordedReceiptNumber(set.weight),repetitions=recordedReceiptField(set,reps);
     const entered=[
       ...(load===null?[]:[unitsApi.formatLoad(load,state)]),
       ...(repetitions===null?[]:[`${repetitions} reps`]),
@@ -337,7 +336,7 @@ function formatHistoricalSet(exercise,set){
     return entered.join(' · ')||'Set measurements not recorded.';
   }
   if(reps){
-    const value=recordedReceiptField(source,reps);
+    const value=recordedReceiptField(set,reps);
     if(!values.length)values.push('Bodyweight');
     if(value!==null&&measurements.every(item=>item.value!==null))values[values.length-1]+=` × ${value}`;
     else values.push(value===null?'Reps not recorded':`${value} reps`);
@@ -345,11 +344,10 @@ function formatHistoricalSet(exercise,set){
   return [...values,...additionalValues].join(' · ');
 }
 function historicalReceiptDuration(workout){
-  const source=statePersistenceApi.recordedValues(workout);
-  const stored=recordedReceiptNumber(source.durationSeconds);
+  const stored=recordedReceiptNumber(workout.durationSeconds);
   if(stored>0)return Math.round(stored);
   // Retrospective duration is optional and stored as zero when left blank.
-  const start=source.startedAt==null?NaN:new Date(source.startedAt).getTime();
+  const start=workout.startedAt==null?NaN:new Date(workout.startedAt).getTime();
   const end=new Date(workout.completedAt).getTime();
   return end>start?Math.floor((end-start)/1000):null;
 }
@@ -362,8 +360,7 @@ function historicalReceiptMetrics(workout){
       const fields=exerciseCatalog.inputFieldsFor(exercise);
       const sets=exercise.sets.map(set=>{
         if(!set.completed||set.warmup)return set;
-        const source=statePersistenceApi.recordedValues(set);
-        if(measurement&&fields.every(field=>recordedReceiptField(source,field)!==null))return set;
+        if(measurement&&fields.every(field=>recordedReceiptField(set,field)!==null))return set;
         if(session===workout)limited=true;
         return {...set,completed:false};
       });
@@ -580,7 +577,7 @@ function acknowledgeTimerReady(){return timerController.acknowledgeReady();}
 function discardWorkout(){return workoutSessionController.discard();}
 function finishWorkout(){return workoutSessionController.complete();}
 function historyProgramOriginLabel(workout){const origin=BigGainsProgramOrigin.normalize(workout?.programOrigin,{accountId:ACCOUNT.accountId,profileId:PROFILE.id});if(!origin)return '';const capture=BigGainsProgramModel.normalizeCapture(state.programCapture,{accountId:ACCOUNT.accountId,profileId:PROFILE.id,catalog:exerciseCatalog}),program=capture.programVersions.find(version=>version.programVersionId===origin.programVersionId),routine=capture.routineVersions.find(version=>version.routineVersionId===origin.routineVersionId);return `${program?.name||'Program session'}${program?.versionNumber?` v${program.versionNumber}`:''} · ${routine?.label||'Pinned Routine'} · Cycle ${origin.cycleNumber} · Slot ${origin.slotIndex+1}`;}
-function renderHistory(){const box=$('history');if(!state.workouts.length){box.className='history-list empty';box.textContent='Your completed workouts will appear here.';return;}const recordCounts=derivePersonalRecords().workoutRecordCounts;box.className='history-list';box.innerHTML=state.workouts.slice(0,20).map(w=>{const recordCount=Number(recordCounts[w.id]||0);return `<button type="button" class="history-item" data-history-id="${w.id}"><div><strong>${escapeHtml(completionWorkoutLabel(w.type))}</strong><small>${fmtDate(w.completedAt)} · ${(w.exercises||[]).flatMap(e=>e.sets||[]).length} sets · ${fmtTime(w.durationSeconds||0)}</small>${w.entryMethod==='retrospective'?'<span class="entered-later">Entered later</span>':''}<div class="history-open">View full workout →</div></div><div class="history-meta"><strong>${formatAnalyticsVolume(volumeForWorkout(w))}</strong><small>${(w.exercises||[]).length} exercises${recordCount?` · ${recordCount} record${recordCount===1?'':'s'}`:''}</small></div></button>`;}).join('');}
+function renderHistory(){const box=$('history');if(!state.workouts.length){box.className='history-list empty';box.textContent='Your completed workouts will appear here.';return;}const recordCounts=derivePersonalRecords().workoutRecordCounts;box.className='history-list';box.innerHTML=state.workouts.slice(0,20).map(w=>{const recordCount=Number(recordCounts[w.id]||0);return `<button type="button" class="history-item" data-history-id="${w.id}"><div><strong>${escapeHtml(completionWorkoutLabel(w.type))}</strong><small>${fmtDate(w.completedAt)} · ${(w.exercises||[]).flatMap(e=>e.sets||[]).length} sets · ${fmtTime(analyticsApi.durationSeconds(w))}</small>${w.entryMethod==='retrospective'?'<span class="entered-later">Entered later</span>':''}<div class="history-open">View full workout →</div></div><div class="history-meta"><strong>${formatAnalyticsVolume(volumeForWorkout(w))}</strong><small>${(w.exercises||[]).length} exercises${recordCount?` · ${recordCount} record${recordCount===1?'':'s'}`:''}</small></div></button>`;}).join('');}
 function calendarWorkoutsByDay(){return state.workouts.reduce((days,workout)=>{const key=localDateKey(workout.completedAt);(days[key]||(days[key]=[])).push(workout);return days;},{});}
 function renderCalendar(){if(!$('trainingCalendar'))return;const byDay=calendarWorkoutsByDay(),year=calendarMonth.getFullYear(),month=calendarMonth.getMonth(),first=new Date(year,month,1),gridStart=new Date(year,month,1-first.getDay()),todayKey=localDateKey(new Date()),monthLabel=new Intl.DateTimeFormat('en-US',{month:'long',year:'numeric'}).format(first);$('calendarMonthHeading').textContent=monthLabel;$('logRetrospectiveWorkout').hidden=calendarSelectedKey>todayKey;$('trainingCalendar').innerHTML=Array.from({length:42},(_,index)=>{const date=new Date(gridStart);date.setDate(gridStart.getDate()+index);const key=localDateKey(date),workouts=byDay[key]||[],label=new Intl.DateTimeFormat('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'}).format(date);return `<button type="button" class="calendar-date${date.getMonth()!==month?' other-month':''}" role="gridcell" data-calendar-date="${key}" aria-label="${escapeHtml(label)}${workouts.length?`, ${workouts.length} workout${workouts.length===1?'':'s'}`:', no training logged'}" aria-selected="${key===calendarSelectedKey}"${key===todayKey?' aria-current="date"':''}><span>${date.getDate()}</span><span class="calendar-marker" aria-hidden="true">${workouts.slice(0,3).map(()=>'<i></i>').join('')}${workouts.length>3?`<small class="calendar-count">+${workouts.length-3}</small>`:''}</span></button>`;}).join('');renderCalendarDay(byDay[calendarSelectedKey]||[]);}
 function renderCalendarDay(workouts){const [year,month,day]=calendarSelectedKey.split('-').map(Number),date=new Date(year,month-1,day);$('calendarDayHeading').textContent=new Intl.DateTimeFormat('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'}).format(date);const box=$('calendarDayWorkouts');if(!workouts.length){box.className='calendar-empty';box.textContent='No training logged';return;}const recordCounts=derivePersonalRecords().workoutRecordCounts;box.className='calendar-day-list';box.innerHTML=workouts.slice().sort((a,b)=>new Date(a.completedAt)-new Date(b.completedAt)).map(workout=>{const summary=analyticsApi.workoutSummary(workout,analyticsOptions()),recordCount=Number(recordCounts[workout.id]||0);const time=new Intl.DateTimeFormat('en-US',{hour:'numeric',minute:'2-digit'}).format(new Date(workout.completedAt));return `<button type="button" class="calendar-day-workout" data-history-id="${workout.id}"><span><strong>${escapeHtml(completionWorkoutLabel(workout.type))}</strong>${workout.entryMethod==='retrospective'?'<span class="entered-later">Entered later</span>':''}<small>${escapeHtml(time)} · ${fmtTime(summary.durationSeconds)} · ${summary.exerciseCount} exercises · ${summary.workingSetCount} working sets</small><small>${recordCount} record${recordCount===1?'':'s'} · View full workout →</small></span><span class="calendar-workout-volume"><strong>${formatAnalyticsVolume(summary.workingSetVolume,summary.workingSetVolumeKind)}</strong><small>workload</small></span></button>`;}).join('');}

@@ -170,9 +170,6 @@
     const workoutTypes = new Set(validWorkoutTypes);
     let loadStatus = 'unread';
     let originalRaw = null;
-    // History receipts need to tell a recorded zero from a compatibility default.
-    // Keep the source values out of serialized state and tied to their loaded records.
-    const recordedValues = new WeakMap();
     const normalizeProgramOrigin = value => window.BigGainsProgramOrigin?.normalize(value, {
       accountId: ownerAccount.accountId,
       profileId: profile.id
@@ -195,23 +192,24 @@
       };
     }
 
-    function normalizeSet(value) {
+    function normalizeSet(value, preserveMeasurements) {
       if (!isRecord(value)) return null;
-      const set = {
+      return {
         ...value,
         id: typeof value.id === 'string' && value.id ? value.id : createId(),
-        weight: value.weight === '' ? '' : safeNumber(value.weight),
-        reps: value.reps === '' ? '' : safeNumber(value.reps),
-        ...(Object.hasOwn(value, 'distance') ? { distance: value.distance === '' ? '' : safeNumber(value.distance) } : {}),
-        ...(Object.hasOwn(value, 'duration') ? { duration: value.duration === '' ? '' : safeNumber(value.duration) } : {}),
+        // Completed records keep their entered values and any missing fields when re-saved.
+        ...(!preserveMeasurements ? {
+          weight: value.weight === '' ? '' : safeNumber(value.weight),
+          reps: value.reps === '' ? '' : safeNumber(value.reps),
+          ...(Object.hasOwn(value, 'distance') ? { distance: value.distance === '' ? '' : safeNumber(value.distance) } : {}),
+          ...(Object.hasOwn(value, 'duration') ? { duration: value.duration === '' ? '' : safeNumber(value.duration) } : {})
+        } : {}),
         warmup: value.warmup === true,
         completed: value.completed === true
       };
-      recordedValues.set(set, value);
-      return set;
     }
 
-    function normalizeExercise(value) {
+    function normalizeExercise(value, preserveMeasurements = false) {
       if (!isRecord(value) || typeof value.name !== 'string' || !value.name.trim()) return null;
       return {
         ...value,
@@ -219,7 +217,7 @@
         name: value.name,
         muscle: typeof value.muscle === 'string' ? value.muscle : '',
         equipment: typeof value.equipment === 'string' ? value.equipment : '',
-        sets: Array.isArray(value.sets) ? value.sets.map(normalizeSet).filter(Boolean) : [],
+        sets: Array.isArray(value.sets) ? value.sets.map(set => normalizeSet(set, preserveMeasurements)).filter(Boolean) : [],
         collapsed: typeof value.collapsed === 'boolean' ? value.collapsed : true
       };
     }
@@ -230,11 +228,9 @@
         ...value,
         id: typeof value.id === 'string' && value.id ? value.id : createId(),
         type: value.type,
-        startedAt: validDate(value.startedAt) ? value.startedAt : value.completedAt,
         completedAt: value.completedAt,
-        durationSeconds: safeNumber(value.durationSeconds),
         prs: safeNumber(value.prs),
-        exercises: Array.isArray(value.exercises) ? value.exercises.map(normalizeExercise).filter(Boolean) : []
+        exercises: Array.isArray(value.exercises) ? value.exercises.map(exercise => normalizeExercise(exercise, true)).filter(Boolean) : []
       };
       if (value.entryMethod === 'retrospective') workout.entryMethod = 'retrospective';
       else delete workout.entryMethod;
@@ -244,7 +240,6 @@
       const programOrigin = normalizeProgramOrigin(value.programOrigin);
       if (programOrigin) workout.programOrigin = programOrigin;
       else delete workout.programOrigin;
-      recordedValues.set(workout, value);
       return workout;
     }
 
@@ -258,7 +253,7 @@
         id: typeof value.id === 'string' && value.id ? value.id : createId(),
         type: value.type,
         startedAt: value.startedAt,
-        exercises: Array.isArray(value.exercises) ? value.exercises.map(normalizeExercise).filter(Boolean) : []
+        exercises: Array.isArray(value.exercises) ? value.exercises.map(exercise => normalizeExercise(exercise)).filter(Boolean) : []
       };
       const programOrigin = normalizeProgramOrigin(value.programOrigin);
       if (programOrigin) workout.programOrigin = programOrigin;
@@ -626,7 +621,6 @@
       hasStoredState,
       status: () => Object.freeze({ loadStatus, writable: writerState === 'owned' && !protectedKeys.has(storageKey), reason: protectedKeys.get(storageKey) || null }),
       originalRaw: () => originalRaw,
-      recordedValues: value => recordedValues.get(value) || value,
       load,
       save,
       prepareExport,

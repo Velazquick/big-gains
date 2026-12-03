@@ -207,6 +207,45 @@ test('empty workouts still have a receipt and genuine start and end times can su
   await expect(page.locator('#completionDuration')).toHaveText('1:08:00');
 });
 
+test('an unrelated save and a note edit preserve missing load and elapsed fields across reload', async ({ page }) => {
+  const workout = completedWorkout({
+    id: 'missing-facts', type: 'Pull', startedAt: undefined, durationSeconds: undefined,
+    exercises: [{
+      id: 'pull-up', name: 'Pull-Up', muscle: 'Back', equipment: 'Bodyweight', collapsed: true,
+      sets: [
+        { id: 'missing-load', reps: 8, completed: true, warmup: false },
+        { id: 'zero-load', weight: 0, reps: 5, completed: true, warmup: false }
+      ]
+    }]
+  });
+  const profile = { ...blankState('jorge'), workouts: [workout], weights: [{ date: workout.completedAt, weight: 180 }] };
+  await installHistory(page, profile);
+  await page.evaluate(() => {
+    state.timerPreferences.sound = false;
+    saveState();
+  });
+  let saved = (await jorgeState(page)).workouts[0];
+  expect(saved).not.toHaveProperty('startedAt');
+  expect(saved).not.toHaveProperty('durationSeconds');
+  expect(saved.exercises[0].sets).toEqual(workout.exercises[0].sets);
+  await reloadApp(page);
+  await openHistory(page);
+  await openHistoryWorkout(page, workout.id);
+  await page.locator('#editCompletedWorkout').click();
+  await expect(page.locator('#retrospectiveDuration')).toHaveValue('');
+  await page.locator('#retrospectiveWorkoutNote').fill('Added a note without filling in the missing facts.');
+  await page.locator('#saveRetrospectiveWorkout').click();
+  saved = (await jorgeState(page)).workouts[0];
+  expect(saved).not.toHaveProperty('startedAt');
+  expect(saved).not.toHaveProperty('durationSeconds');
+  expect(saved.exercises[0].sets).toEqual(workout.exercises[0].sets);
+  await viewReceipt(page);
+  await expect(page.locator('#completionWorkoutNote p')).toHaveText('Added a note without filling in the missing facts.');
+  await expect(page.locator('#completionDuration')).toHaveText('Not recorded');
+  await expect(page.locator('.completion-set-value')).toHaveText(['Load not recorded · 8 reps', 'Bodyweight × 5']);
+  await expect(page.locator('#completionVolume [data-workload-family="modeled_system_load"] strong')).toHaveText('900 lb');
+});
+
 test('reopening the receipt after a History edit uses the saved corrections', async ({ page }) => {
   const workout = completedWorkout({ id: 'receipt-edit', note: 'Original note' });
   const unrelated = completedWorkout({ id: 'unrelated', note: 'Other session' });
