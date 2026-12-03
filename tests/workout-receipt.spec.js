@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { blankState, completedWorkout, installLocalStorageFixture, STORAGE_KEYS } from './fixtures/local-storage.js';
 import { clickCentered, jorgeState, openApp, reloadApp, switchProfile } from './helpers/app.js';
 import { openHistory, openHistoryWorkout } from './helpers/history.js';
+import { test as networkTest } from './helpers/network-outage.js';
 
 test.use({ timezoneId: 'America/New_York' });
 const literalNote = '<script>literal & "quoted" \'notes\'</script>\nKeep < 90° & breathe.';
@@ -291,13 +292,13 @@ test('a History receipt resolves the same workout ID within the current profile 
   expect((await jorgeState(page)).workouts).toEqual(jorge.workouts);
 });
 
-test('mobile Calendar opens a receipt after an offline reload and restores detail focus', async ({ page, context }) => {
+networkTest('mobile Calendar opens a receipt after an offline reload and restores detail focus', async ({ page, setAppNetworkUnavailable }) => {
   await page.setViewportSize({ width: 375, height: 667 });
   await page.clock.setFixedTime(new Date('2026-08-04T19:10:00.000Z'));
   const workout = completedWorkout();
   await installHistory(page, { ...blankState('jorge'), workouts: [workout] });
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
-  await context.setOffline(true);
+  await setAppNetworkUnavailable(true);
   try {
     await reloadApp(page, { waitUntil: 'domcontentloaded' });
     await openHistory(page, 'calendar');
@@ -314,7 +315,7 @@ test('mobile Calendar opens a receipt after an offline reload and restores detai
     await expect(entry).toBeFocused();
     await expect(page.locator('body')).toHaveAttribute('data-route', 'history-calendar');
   } finally {
-    await context.setOffline(false);
+    await setAppNetworkUnavailable(false);
   }
 });
 
