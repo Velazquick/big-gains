@@ -170,6 +170,9 @@
     const workoutTypes = new Set(validWorkoutTypes);
     let loadStatus = 'unread';
     let originalRaw = null;
+    // History receipts need to tell a recorded zero from a compatibility default.
+    // Keep the source values out of serialized state and tied to their loaded records.
+    const recordedValues = new WeakMap();
     const normalizeProgramOrigin = value => window.BigGainsProgramOrigin?.normalize(value, {
       accountId: ownerAccount.accountId,
       profileId: profile.id
@@ -194,7 +197,7 @@
 
     function normalizeSet(value) {
       if (!isRecord(value)) return null;
-      return {
+      const set = {
         ...value,
         id: typeof value.id === 'string' && value.id ? value.id : createId(),
         weight: value.weight === '' ? '' : safeNumber(value.weight),
@@ -204,6 +207,8 @@
         warmup: value.warmup === true,
         completed: value.completed === true
       };
+      recordedValues.set(set, value);
+      return set;
     }
 
     function normalizeExercise(value) {
@@ -239,6 +244,7 @@
       const programOrigin = normalizeProgramOrigin(value.programOrigin);
       if (programOrigin) workout.programOrigin = programOrigin;
       else delete workout.programOrigin;
+      recordedValues.set(workout, value);
       return workout;
     }
 
@@ -620,6 +626,7 @@
       hasStoredState,
       status: () => Object.freeze({ loadStatus, writable: writerState === 'owned' && !protectedKeys.has(storageKey), reason: protectedKeys.get(storageKey) || null }),
       originalRaw: () => originalRaw,
+      recordedValues: value => recordedValues.get(value) || value,
       load,
       save,
       prepareExport,

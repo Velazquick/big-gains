@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
-import { installLocalStorageFixture } from './fixtures/local-storage.js';
-import { clickCentered, jorgeState, openApp, reloadApp } from './helpers/app.js';
+import { blankState, completedWorkout, installLocalStorageFixture, STORAGE_KEYS } from './fixtures/local-storage.js';
+import { clickCentered, jorgeState, openApp, reloadApp, switchProfile } from './helpers/app.js';
+import { openHistory, openHistoryWorkout } from './helpers/history.js';
 
 test.use({ timezoneId: 'America/New_York' });
 const literalNote = '<script>literal & "quoted" \'notes\'</script>\nKeep < 90° & breathe.';
@@ -94,6 +95,188 @@ test('mixed receipt uses committed ordered measurements, notes, real record even
   expect(await page.evaluate(() => document.querySelector('main').inert)).toBe(false);
   await expect(page.locator('#quickStartSession')).toBeFocused();
   expect((await jorgeState(page)).workouts).toEqual([saved]);
+});
+
+test('a just-finished workout can reopen in History and return to the Finish receipt', async ({ page }) => {
+  await prepare(page);
+  await finish(page);
+  const saved = await jorgeState(page);
+  await clickCentered(page.locator('#completionReview'));
+  await viewReceipt(page);
+  await expect(page.locator('[data-exercise-id="farmer-carry"] .completion-set-value')).toHaveText('40 lb per hand · 30 ft');
+  await clickCentered(page.locator('#completionDone'));
+  await expect(page.locator('#viewHistoryReceipt')).toBeFocused();
+  await page.locator('#closeHistoryDialog').click();
+  await expect(page.locator('#workoutCompletionTitle')).toHaveText('WORKOUT COMPLETE');
+  await expect(page.locator('#completionReview')).toBeVisible();
+  await clickCentered(page.locator('#completionDone'));
+  expect(await jorgeState(page)).toEqual(saved);
+});
+
+async function installHistory(page, jorge, alexa = blankState('alexa')) {
+  await page.addInitScript(({ keys, jorge, alexa }) => {
+    if (localStorage.getItem(keys.activeProfile) !== null) return;
+    localStorage.setItem(keys.activeProfile, 'jorge');
+    localStorage.setItem(keys.jorge, JSON.stringify(jorge));
+    localStorage.setItem(keys.alexa, JSON.stringify(alexa));
+  }, { keys: STORAGE_KEYS, jorge, alexa });
+  await openApp(page);
+}
+
+async function viewReceipt(page) {
+  await clickCentered(page.getByRole('button', { name: 'View receipt' }));
+  await expect(page.getByRole('dialog', { name: 'WORKOUT RECEIPT' })).toBeVisible();
+  await expect(page.locator('#workoutCompletionTitle')).toBeFocused();
+}
+
+test('legacy history receipt shows known facts, preserves the workout order and performs no writes', async ({ page }) => {
+  const workout = {
+    id: 'legacy-partial', type: 'FullBody', completedAt: '2026-08-04T18:30:00.000Z', note: literalNote,
+    exercises: [
+      { id: 'seated-machine-chest-press', name: 'Chest press from my log', sets: [
+        { id: 'warmup', weight: 45, reps: 10, warmup: true, completed: true },
+        { id: 'known', weight: 100, reps: 8, completed: true },
+        { id: 'missing-reps', weight: 500, reps: '', completed: true },
+        { id: 'ignored', weight: 999, reps: 9, completed: false }
+      ] },
+      { id: 'my-pull-up', definitionId: 'pull-up', name: 'Pull-up on old rig', sets: [
+        { id: 'missing-load', reps: 6, completed: true },
+        { id: 'recorded-zero-added-load', weight: 0, reps: 5, completed: true }
+      ] },
+      { id: 'plank', name: 'Plank', sets: [
+        { id: 'saved-duration', durationSeconds: 90, completed: true },
+        { id: 'missing-duration', completed: true }
+      ] },
+      { id: 'custom-erg', name: 'My old erg', sets: [{ id: 'custom-set', distance: 2.5, duration: 45, completed: true }] },
+      { id: 'air-bike', name: 'Air Bike', sets: [{ id: 'partial-bike', distance: 2.5, completed: true }] },
+      { id: 'farmer-carry', name: 'Farmer Carry', sets: [] }
+    ]
+  };
+  const profile = { ...blankState('jorge'), version: 3, workouts: [workout], unitPreferences: { contractVersion: 1, weightUnit: 'kg' } };
+  await installHistory(page, profile);
+  const storageBefore = await page.evaluate(() => Object.entries(localStorage).sort());
+  await openHistory(page);
+  const entry = page.locator('#historyArchiveList [data-history-id="legacy-partial"]');
+  await entry.press('Enter');
+  await viewReceipt(page);
+  const receipt = page.locator('#workoutCompletion');
+  await expect(receipt.locator('#completionDuration')).toHaveText('Not recorded');
+  await expect(receipt.locator('#completionWorkingSets')).toHaveText('8');
+  await expect(receipt.locator('#completionWarmups')).toHaveText('1');
+  await expect(receipt.locator('#completionWorkoutNote p')).toHaveText(literalNote);
+  await expect(receipt.locator('.completion-exercise h3')).toHaveText(workout.exercises.map(exercise => exercise.name));
+  await expect(receipt.locator('.completion-set-value')).toHaveText([
+    '20.4 kg × 10', '45.4 kg × 8', '226.8 kg · Reps not recorded',
+    'Load not recorded · 6 reps', 'Bodyweight × 5', '90 sec', 'Duration not recorded',
+    'Distance 2.5 (unit unavailable) · Duration 45 (unit unavailable)',
+    '2.5 mi · Duration not recorded'
+  ]);
+  await expect(receipt.locator('#completionVolume [data-workload-family="machine_indicated"] strong')).toHaveText('363 kg');
+  await expect(receipt.locator('#completionPrCount')).toHaveText('1');
+  await expect(receipt.locator('[data-exercise-id="pull-up"]')).toContainText('Pull-up on old rig');
+  await expect(receipt.locator('[data-exercise-id="farmer-carry"]')).toContainText('No completed sets recorded.');
+  await expect(receipt.locator('#completionWorkloadNote')).toBeVisible();
+  await expect(receipt.locator('#completionReview')).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#historyReceiptDialog')).toBeHidden();
+  await expect(page.locator('#viewHistoryReceipt')).toBeFocused();
+  await expect(page.locator('#historyDialog')).toBeVisible();
+  await page.locator('#closeHistoryDialog').click();
+  await expect(entry).toBeFocused();
+  expect(await page.evaluate(() => Object.entries(localStorage).sort())).toEqual(storageBefore);
+});
+
+test('empty workouts still have a receipt and genuine start and end times can supply elapsed time', async ({ page }) => {
+  const empty = completedWorkout({ id: 'empty-receipt', entryMethod: 'retrospective', startedAt: '2026-08-04T18:30:00.000Z', durationSeconds: 0, exercises: [] });
+  const timed = {
+    id: 'legacy-timed', type: 'Push', completedAt: '2026-08-03T18:30:00.000Z',
+    startedAt: '2026-08-03T17:22:00.000Z', exercises: []
+  };
+  await installHistory(page, { ...blankState('jorge'), workouts: [empty, timed] });
+  await openHistory(page);
+  await openHistoryWorkout(page, empty.id);
+  await viewReceipt(page);
+  await expect(page.locator('#completionDuration')).toHaveText('Not recorded');
+  await expect(page.locator('#completionWorkingSets')).toHaveText('0');
+  await expect(page.locator('#completionExercisesList')).toHaveText('No exercises were recorded for this workout.');
+  await expect(page.locator('#completionVolume')).toContainText('No eligible workload');
+  await page.locator('#completionHistoryBack').click();
+  await page.locator('#closeHistoryDialog').click();
+  await openHistoryWorkout(page, timed.id);
+  await viewReceipt(page);
+  await expect(page.locator('#completionDuration')).toHaveText('1:08:00');
+});
+
+test('reopening the receipt after a History edit uses the saved corrections', async ({ page }) => {
+  const workout = completedWorkout({ id: 'receipt-edit', note: 'Original note' });
+  const unrelated = completedWorkout({ id: 'unrelated', note: 'Other session' });
+  await installHistory(page, { ...blankState('jorge'), workouts: [workout, unrelated] });
+  await openHistory(page);
+  await openHistoryWorkout(page, workout.id);
+  await viewReceipt(page);
+  await expect(page.locator('.completion-set-value')).toHaveText('100 lb × 10');
+  await page.locator('#completionHistoryBack').click();
+  await page.locator('#editCompletedWorkout').click();
+  await page.locator('[data-retro-field="reps"][data-ei="0"][data-si="0"]').fill('12');
+  await page.locator('#saveRetrospectiveWorkout').click();
+  await expect(page.locator('#historyDialog')).toHaveAttribute('data-workout-id', workout.id);
+  const saved = await jorgeState(page);
+  expect(saved.workouts[0].exercises[0].sets[0]).toMatchObject({ id: 'completed-set-1', weight: 100, reps: 12 });
+  expect(saved.workouts[1]).toEqual(unrelated);
+  await viewReceipt(page);
+  await expect(page.locator('.completion-set-value')).toHaveText('100 lb × 12');
+  await expect(page.locator('#completionVolume')).toContainText('1,200 lb');
+  await page.locator('#completionHistoryBack').click();
+  expect(await jorgeState(page)).toEqual(saved);
+});
+
+test('a History receipt resolves the same workout ID within the current profile only', async ({ page }) => {
+  const jorge = { ...blankState('jorge'), workouts: [completedWorkout({ note: 'Jorge’s private workout' })] };
+  const alexa = { ...blankState('alexa'), workouts: [completedWorkout({ note: 'Alexa’s private workout' })] };
+  await installHistory(page, jorge, alexa);
+  await openHistory(page);
+  await openHistoryWorkout(page, jorge.workouts[0].id);
+  await viewReceipt(page);
+  await expect(page.locator('#completionWorkoutNote p')).toHaveText('Jorge’s private workout');
+  await page.keyboard.press('Escape');
+  await page.locator('#closeHistoryDialog').click();
+  await page.locator('.bottom-nav [data-view="more"]').click();
+  await page.locator('#openSettings').click();
+  await switchProfile(page, 'alexa');
+  await expect(page.locator('#historyReceiptDialog')).toBeHidden();
+  await openHistory(page);
+  await openHistoryWorkout(page, alexa.workouts[0].id);
+  await viewReceipt(page);
+  await expect(page.locator('#completionWorkoutNote p')).toHaveText('Alexa’s private workout');
+  await expect(page.locator('#workoutCompletion')).not.toContainText('Jorge’s private workout');
+  expect((await jorgeState(page)).workouts).toEqual(jorge.workouts);
+});
+
+test('mobile Calendar opens a receipt after an offline reload and restores detail focus', async ({ page, context }) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.clock.setFixedTime(new Date('2026-08-04T19:10:00.000Z'));
+  const workout = completedWorkout();
+  await installHistory(page, { ...blankState('jorge'), workouts: [workout] });
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+  await context.setOffline(true);
+  try {
+    await reloadApp(page, { waitUntil: 'domcontentloaded' });
+    await openHistory(page, 'calendar');
+    await page.locator('[data-calendar-date="2026-08-04"]').click();
+    const entry = page.locator('#calendarDayWorkouts [data-history-id="completed-push-1"]');
+    await entry.press('Enter');
+    await viewReceipt(page);
+    await expect(page.locator('.completion-set-value')).toHaveText('100 lb × 10');
+    const back = page.getByRole('button', { name: 'Back to workout details' }).first();
+    expect((await back.boundingBox()).height).toBeGreaterThanOrEqual(44);
+    await back.click();
+    await expect(page.locator('#viewHistoryReceipt')).toBeFocused();
+    await page.getByRole('button', { name: 'Back to History Calendar' }).click();
+    await expect(entry).toBeFocused();
+    await expect(page.locator('body')).toHaveAttribute('data-route', 'history-calendar');
+  } finally {
+    await context.setOffline(false);
+  }
 });
 
 test('overnight receipt labels elapsed time with hours and completion date', async ({ page }) => {
