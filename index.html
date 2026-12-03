@@ -385,8 +385,9 @@
 
     <section id="workoutCompletion" class="workout-completion hidden" aria-labelledby="workoutCompletionTitle">
       <div class="workout-completion-shell">
+        <button id="completionHistoryBack" class="ghost compact" type="button" hidden>Back to workout details</button>
         <header class="workout-completion-copy">
-          <span class="label">Your workout receipt</span>
+          <span id="completionHeadingLabel" class="label">Your workout receipt</span>
           <h1 id="workoutCompletionTitle" tabindex="-1">WORKOUT COMPLETE</h1>
           <p id="completionWorkoutType" class="completion-workout-name">Workout</p>
           <time id="completionDate"></time>
@@ -401,7 +402,7 @@
             <div><dt>Warm-ups</dt><dd id="completionWarmups">0</dd></div>
             <div><dt>Record events</dt><dd id="completionPrCount">0</dd></div>
           </dl>
-          <section class="completion-workload" aria-label="Session workload"><span class="label">Session workload</span><div id="completionVolume"></div></section>
+          <section class="completion-workload" aria-label="Session workload"><span class="label">Session workload</span><div id="completionVolume"></div><p id="completionWorkloadNote" class="completion-exercise-meta" hidden>Workload and records use sets with enough recorded information.</p></section>
           <div id="completionWorkoutNote"></div>
           <div class="completion-breakdown-heading"><span class="label">The full session</span><h2>Every set. All yours.</h2><p>Completed exercises, in workout order.</p></div>
           <div id="completionExercisesList"></div>
@@ -412,6 +413,7 @@
         </div>
       </div>
     </section>
+    <dialog id="historyReceiptDialog" class="history-receipt-dialog" aria-labelledby="workoutCompletionTitle"></dialog>
 
     <section id="firstRunOnboarding" class="first-run-onboarding" aria-labelledby="firstRunTitle" hidden>
       <div class="first-run-card">
@@ -445,7 +447,7 @@
     </nav>
   </div>
 
-  <dialog id="historyDialog" aria-labelledby="historyDialogTitle"><div class="history-dialog-shell"><header class="history-dialog-head"><button id="closeHistoryDialog" class="history-back-button" type="button" aria-label="Close workout detail">Close</button><div class="history-title-block"><span class="label">Completed workout</span><h2 id="historyDialogTitle" tabindex="-1">Workout</h2><p id="historyDialogDate"></p></div></header><div id="historyDialogContent"></div><div id="historyWorkoutActions" class="history-workout-actions"><button id="editCompletedWorkout" class="primary" type="button">Edit workout</button><button id="requestDeleteCompletedWorkout" class="ghost danger" type="button">Delete workout</button></div><section id="deleteWorkoutConfirmation" class="delete-workout-confirmation" aria-labelledby="deleteWorkoutConfirmationTitle" hidden><span class="label">Confirm deletion</span><h3 id="deleteWorkoutConfirmationTitle">Delete this workout?</h3><p id="deleteWorkoutConfirmationText">This removes it from history and analytics on every synced device.</p><p id="deleteWorkoutError" class="retrospective-error" role="alert" aria-live="polite"></p><div><button id="cancelDeleteCompletedWorkout" class="ghost" type="button">Keep workout</button><button id="confirmDeleteCompletedWorkout" class="primary danger" type="button">Delete workout</button></div></section></div></dialog>
+  <dialog id="historyDialog" aria-labelledby="historyDialogTitle"><div class="history-dialog-shell"><header class="history-dialog-head"><button id="closeHistoryDialog" class="history-back-button" type="button" aria-label="Close workout detail">Close</button><div class="history-title-block"><span class="label">Completed workout</span><h2 id="historyDialogTitle" tabindex="-1">Workout</h2><p id="historyDialogDate"></p></div><button id="viewHistoryReceipt" class="history-back-button" type="button" aria-haspopup="dialog">View receipt</button></header><div id="historyDialogContent"></div><div id="historyWorkoutActions" class="history-workout-actions"><button id="editCompletedWorkout" class="primary" type="button">Edit workout</button><button id="requestDeleteCompletedWorkout" class="ghost danger" type="button">Delete workout</button></div><section id="deleteWorkoutConfirmation" class="delete-workout-confirmation" aria-labelledby="deleteWorkoutConfirmationTitle" hidden><span class="label">Confirm deletion</span><h3 id="deleteWorkoutConfirmationTitle">Delete this workout?</h3><p id="deleteWorkoutConfirmationText">This removes it from history and analytics on every synced device.</p><p id="deleteWorkoutError" class="retrospective-error" role="alert" aria-live="polite"></p><div><button id="cancelDeleteCompletedWorkout" class="ghost" type="button">Keep workout</button><button id="confirmDeleteCompletedWorkout" class="primary danger" type="button">Delete workout</button></div></section></div></dialog>
   <dialog id="progressDialog" aria-labelledby="progressDialogTitle"><div class="history-dialog-shell"><div class="history-dialog-head"><div><span class="label">Movement record</span><h2 id="progressDialogTitle">Exercise progress</h2><p id="progressDialogMeta"></p></div><button id="closeProgressDialog" class="ghost compact" type="button">Close</button></div><div id="progressDialogContent"></div></div></dialog>
   <dialog id="reorderDialog" aria-labelledby="reorderTitle"><div class="reorder-shell"><div class="history-dialog-head"><h2 id="reorderTitle">Reorder exercises</h2><button id="closeReorder" class="ghost" type="button">Done</button></div><p id="reorderHelp">Drag a handle or choose a position.</p><ol id="reorderList" aria-describedby="reorderHelp"></ol><p id="reorderAnnouncement" role="status" aria-live="polite" aria-atomic="true"></p></div></dialog>
   <dialog id="routineDialog" aria-labelledby="routineEditorTitle"><div class="history-dialog-shell routine-prescription-shell"><div class="history-dialog-head"><div><span class="label">Routine prescription</span><h2 id="routineEditorTitle">Edit routine</h2><p>Set the movement order, working sets, and rep targets for future loads.</p></div><button id="closeRoutineDialog" class="ghost compact" type="button">Close</button></div><button id="reorderRoutine" class="ghost" type="button">Reorder exercises</button><div id="routineEditorList" class="routine-editor-list"></div><div class="routine-add"><select id="routineExerciseSelect" class="exercise-picker-compat" aria-hidden="true" tabindex="-1"></select><button id="addRoutineExercise" class="secondary wide" type="button">Choose exercise to add</button></div><div class="routine-footer"><button id="resetRoutine" class="ghost" type="button">Restore original</button><div><button id="cancelRoutineDialog" class="ghost" type="button">Cancel</button><button id="saveRoutine" class="primary" type="button">Save routine</button></div></div></div></dialog>
