@@ -866,3 +866,54 @@ test('mutation boundary blocks Finish for an incomplete number even after a redr
   await expect(page.locator('#finishWorkout')).toBeEnabled();
   expect(await raw(page)).toBe(before);
 });
+
+test('mutation boundary makes only one attempt when empty-session repair is refused', async ({ page }) => {
+  await installLocalStorageFixture(page, 'blankJorge');
+  await open(page);
+  const result = await page.evaluate(() => {
+    const session = workoutSessionController.start('Pull', { loadRoutine: false, scroll: false });
+    const key = bigGainsAccounts.registry.loadActive().storageKey;
+    const original = Storage.prototype.setItem;
+    const before = localStorage.getItem(key);
+    let attempts = 0;
+    Storage.prototype.setItem = function (name, value) {
+      if (name === key && ++attempts === 1) throw new DOMException('Once', 'QuotaExceededError');
+      return original.call(this, name, value);
+    };
+    try { loadRoutine('Pull', false); }
+    finally { Storage.prototype.setItem = original; }
+    const failed = { attempts, same: active === session, bytes: localStorage.getItem(key) === before, count: active.exercises.length };
+    loadRoutine('Pull', false);
+    return { failed, after: JSON.parse(localStorage.getItem(key)).activeWorkout.exercises.length };
+  });
+  expect(result.failed).toEqual({ attempts: 1, same: true, bytes: true, count: 0 });
+  expect(result.after).toBe(6);
+});
+
+test('mutation boundary keeps a draft reachable when completion advancement is already queued', async ({ page }) => {
+  await seed(page, { empty: true });
+  expect(await page.evaluate(() => {
+    const schedule = window.requestAnimationFrame, frames = [];
+    window.requestAnimationFrame = callback => frames.push(callback);
+    try {
+      active.exercises[0].sets.length = 2;
+      window.__advance = () => frames.slice().forEach(callback => callback(performance.now()));
+      return workoutSessionController.toggleSetCompleted(0, 1) && frames.length > 0;
+    } finally { window.requestAnimationFrame = schedule; }
+  })).toBe(true);
+  const before = await raw(page);
+  const field = measurementInput(page, 1);
+  await field.focus();
+  await field.press('End');
+  await field.press('e');
+  expect(await field.evaluate(input => input.validity.badInput)).toBe(true);
+  expect(await page.evaluate(() => {
+    window.__advance();
+    return active.exercises[0].collapsed;
+  })).toBe(false);
+  expect(await raw(page)).toBe(before);
+  await expect(page.locator('#finishWorkout')).toBeDisabled();
+  await clickCentered(page.locator('[data-restore-edit]'));
+  await expect(field).toHaveValue('100');
+  await expect(page.locator('#finishWorkout')).toBeEnabled();
+});

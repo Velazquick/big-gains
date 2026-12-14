@@ -571,7 +571,13 @@ window.bigGainsTrainPosition=BigGainsTrainPosition.create({getContext:()=>window
 function showActive(scroll=true){return workoutSessionController.resume(scroll,{enterMode:false});}
 function startWorkout(day=selectedDay,load=true){return workoutSessionController.start(day,{loadRoutine:load,scroll:true});}
 function addExercise(id,scroll=true){return workoutSessionController.addExercise(id,{scroll});}
-function loadRoutine(day=selectedDay,scroll=true){if(active&&active.type===day&&active.exercises.length===0&&workoutSessionController.repairEmpty(active,{scroll}))return active;return workoutSessionController.loadRoutine(day,{scroll});}
+function loadRoutine(day = selectedDay, scroll = true) {
+  if (active && active.type === day && active.exercises.length === 0) {
+    // A refused repair must not fall through into a second write.
+    return workoutSessionController.repairEmpty(active, { scroll }) ? active : null;
+  }
+  return workoutSessionController.loadRoutine(day, { scroll });
+}
 function renderWorkoutClock(){renderStaleRecovery();if(active)$('workoutClock').textContent=fmtTime((Date.now()-new Date(active.startedAt))/1000);}
 function stepper(field,ei,si,value,step,options){return workoutControlsApi.renderStepper(field,ei,si,value,step,options);}
 function unitStepper(field,exerciseIndex,setIndex,value,step,options={}){if(field!=='weight')return stepper(field,exerciseIndex,setIndex,value,step,options);const unit=effectiveExerciseUnit(active?.exercises?.[exerciseIndex]);return stepper(field,exerciseIndex,setIndex,unitsApi.inputValue(value,state,{unit}),unitsApi.inputStep(step,state,{unit}),{...options,unit,adjustStep:step});}

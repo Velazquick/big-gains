@@ -652,7 +652,7 @@
       const ownerId = current.id, exerciseId = exercise.id, setId = set.id;
       afterCommit(() => scheduleAfterCompletion(() => {
         const live = getActiveWorkout();
-        if (generation !== completionGeneration || live !== current || live.id !== ownerId
+        if (generation !== completionGeneration || live !== current || live.id !== ownerId || hasPendingEdits(live)
           || live.focusedExerciseId !== exerciseId || exercise.collapsed
           || live.exercises?.[exerciseIndex] !== exercise || exercise.id !== exerciseId
           || exercise.sets?.[setIndex] !== set || set.id !== setId || !set.completed) return;
@@ -665,7 +665,7 @@
           restFailed ? 'Set saved. Time this rest manually. Exercise position not saved.' : 'Set saved. Exercise position not saved.',
           'Open the next exercise manually.')) return;
         const advancedGeneration = completionGeneration;
-        const isCurrent = () => completionGeneration === advancedGeneration && getActiveWorkout() === live;
+        const isCurrent = () => completionGeneration === advancedGeneration && getActiveWorkout() === live && !hasPendingEdits(live);
         afterCommit(renderHero);
         afterCommit(renderActiveMutation);
         afterCommit(() => onCompletionAdvanced(result, isCurrent));
