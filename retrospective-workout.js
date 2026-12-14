@@ -190,7 +190,7 @@
         const value = isLoad ? context.units.inputValue(set[field.name], context.getState()) : set[field.name] ?? '';
         const step = isLoad ? context.units.inputStep(field.step, context.getState()) : field.step;
         const unit = isLoad ? preferredUnit : field.unit;
-        return `<label><span>${context.escapeHtml(field.label)}</span><span class="retrospective-input-value"><input type="number" min="0" step="${step}" inputmode="decimal" data-retro-field="${field.name}" data-ei="${exerciseIndex}" data-si="${setIndex}" value="${value}" aria-label="${context.escapeHtml(field.label)}">${unit ? `<small>${context.escapeHtml(unit)}</small>` : ''}</span></label>`;
+        return `<label><span>${context.escapeHtml(field.label)}</span><span class="retrospective-input-value"><input type="number" min="0" step="${step}" inputmode="decimal" data-retro-field="${field.name}" data-ei="${exerciseIndex}" data-si="${setIndex}" value="${context.escapeHtml(value)}" aria-label="${context.escapeHtml(field.label)}">${unit ? `<small>${context.escapeHtml(unit)}</small>` : ''}</span></label>`;
       };
       const sets = exercise.sets.map((set, setIndex) => {
         const removalKey = `${exercise.id}:${set.id || setIndex}`;
@@ -266,7 +266,8 @@
       if (!workout) return false;
       const completed = new Date(workout.completedAt);
       const completionTime = `${String(completed.getHours()).padStart(2, '0')}:${String(completed.getMinutes()).padStart(2, '0')}`;
-      const durationMinutes = String(Number(workout.durationSeconds || 0) / 60);
+      const storedDuration = Number(workout.durationSeconds);
+      const durationMinutes = Number.isFinite(storedDuration) && storedDuration > 0 ? String(storedDuration / 60) : '';
       draft = {
         mode: 'edit',
         token: context.createId(),
@@ -321,15 +322,16 @@
 
     function save() {
       if (!draft || saving) return false;
+      const existingSetIds = new Set(draft.originalWorkout?.exercises.flatMap(exercise => exercise.sets.map(set => set.id)));
       const completedExercises = draft.exercises.map(exercise => {
         const measurement = context.measurementFor?.(exercise);
         const usesLoad = ['load_reps', 'assistance_reps', 'load_duration', 'load_distance'].includes(measurement?.trackingModel || 'load_reps');
+        const allowsBlankLoad = !usesLoad || ['bodyweight_plus_external', 'assistance'].includes(measurement?.loadSemantics?.resistanceSemantics);
         return {
           ...exercise,
           sets: exercise.sets.filter(set => set.completed).map(set => ({
             ...set,
-            ...(!usesLoad && (set.weight === '' || set.weight == null) ? { weight: 0 } : {}),
-            ...(['bodyweight_plus_external', 'assistance'].includes(measurement?.loadSemantics?.resistanceSemantics) && (set.weight === '' || set.weight == null) ? { weight: 0 } : {}),
+            ...(allowsBlankLoad && !existingSetIds.has(set.id) && (set.weight === '' || set.weight == null) ? { weight: 0 } : {}),
             completed: true
           }))
         };
@@ -340,7 +342,7 @@
         $('retrospectiveError').textContent = 'Complete at least one working set.';
         return false;
       }
-      if (performed.some(({ exercise, set }) => !context.canCompleteSet(exercise, set))) {
+      if (performed.some(({ exercise, set }) => !context.canCompleteSet(exercise, { ...set, weight: set.weight ?? '' }))) {
         $('retrospectiveError').textContent = 'Each performed set needs its required values; weighted work needs positive external load, and distance/duration work needs a positive result.';
         return false;
       }
@@ -351,13 +353,12 @@
       }
       saving = true;
       $('saveRetrospectiveWorkout').disabled = true;
-      const durationSeconds = draft.mode === 'edit' && draft.durationMinutes === draft.originalDurationMinutes
-        ? Number(draft.originalWorkout.durationSeconds || 0)
-        : Math.round((Number(draft.durationMinutes) || 0) * 60);
+      const durationChanged = draft.mode !== 'edit' || draft.durationMinutes !== draft.originalDurationMinutes;
+      const durationSeconds = Math.round((Number(draft.durationMinutes) || 0) * 60);
       const completedAtValue = completion.toISOString();
       const preserveStartedAt = draft.mode === 'edit'
         && completedAtValue === new Date(draft.originalWorkout.completedAt).toISOString()
-        && durationSeconds === Number(draft.originalWorkout.durationSeconds || 0);
+        && !durationChanged;
       const workout = {
         ...(draft.mode === 'edit' ? draft.originalWorkout : {}),
         id: draft.mode === 'edit' ? draft.workoutId : context.createId(),
@@ -365,9 +366,11 @@
         ...(draft.mode === 'create' ? { entryMethod: 'retrospective' } : {}),
         startedAt: preserveStartedAt
           ? draft.originalWorkout.startedAt
-          : new Date(completion.getTime() - durationSeconds * 1000).toISOString(),
+          : durationChanged || durationSeconds > 0
+            ? new Date(completion.getTime() - durationSeconds * 1000).toISOString()
+            : undefined,
         completedAt: completedAtValue,
-        durationSeconds,
+        ...(durationChanged ? { durationSeconds } : {}),
         note: draft.note.trim(),
         exercises: completedExercises,
         prs: 0

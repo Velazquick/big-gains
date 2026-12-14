@@ -143,6 +143,12 @@
 
 .history-title-block { min-width: 0; }
 #historyDialog .history-dialog-head { justify-content: flex-start; }
+#viewHistoryReceipt { margin-inline-start: auto; }
+@media (max-width: 560px) {
+  #historyDialog .history-dialog-head { display: grid; grid-template-columns: 1fr auto; align-items: start; }
+  #historyDialog .history-title-block { grid-column: 1 / -1; grid-row: 2; }
+  #closeHistoryDialog { justify-self: start; }
+}
 #historyDialogContent { padding: 1.25rem 1.55rem .35rem; }
 .history-origin-chip { display: inline-flex; margin-bottom: .8rem; padding: .38rem .62rem; border: 1px solid var(--history-line); border-radius: 999px; color: var(--history-muted); background: rgba(255, 255, 255, .03); font-size: .7rem; font-weight: 800; }
 

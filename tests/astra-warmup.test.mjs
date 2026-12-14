@@ -6,7 +6,7 @@ const window={};vm.runInNewContext(readFileSync(new URL('../workout-session-cont
 function setup(model='load_reps'){
   const active={id:'session',exercises:[{id:'exercise',targetWorkingSets:3,targetReps:'6–8',measurement:{trackingModel:model},sets:[{id:'warmup',weight:45,reps:10,warmup:true,completed:true},{id:'working',weight:100,reps:8,warmup:false,completed:false}]}]};
   const state={activeWorkout:active,customRoutines:{Push:['exercise']},programCapture:{sentinel:'unchanged'}};let next=0,persisted=0;
-  const controller=window.BigGainsWorkoutSessionController.create({getState:()=>state,getActiveWorkout:()=>active,setActiveWorkout:value=>{state.activeWorkout=value;},createId:()=>`new-${++next}`,persist:()=>persisted++,getSelectedDay:()=> 'Push',setSelectedDay:()=>{},routineEngine:{},exerciseCatalog:{getById:()=>null},previousPerformance:()=>{throw Error('Warmup must not query History');},estimate1RM:()=>{throw Error('Warmup must not calculate Records');}});
+  const controller=window.BigGainsWorkoutSessionController.create({getState:()=>state,getActiveWorkout:()=>active,setActiveWorkout:value=>{state.activeWorkout=value;},createId:()=>`new-${++next}`,persist:()=>{persisted++;return {committed:true};},getSelectedDay:()=> 'Push',setSelectedDay:()=>{},routineEngine:{},exerciseCatalog:{getById:()=>null},previousPerformance:()=>{throw Error('Warmup must not query History');},estimate1RM:()=>{throw Error('Warmup must not calculate Records');}});
   return {active,state,controller,persisted:()=>persisted};
 }
 test('warmup command changes only session warmup rows, with fresh identity and exact canonical copies',()=>{
