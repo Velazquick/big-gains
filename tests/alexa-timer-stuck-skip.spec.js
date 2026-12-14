@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { activeWorkout, blankState, installLocalStorageFixture, readStoredJson, STORAGE_KEYS } from './fixtures/local-storage.js';
-import { openApp } from './helpers/app.js';
+import { openApp, reloadApp } from './helpers/app.js';
 
 const SZW_CLIENT_ID = 'independent-09034233fa064233b85018aec182764d';
 const SZW_STORAGE_KEY = 'big-gains-cloud-94a00000-0000-0000-0000-000000000001-94b00000-0000-0000-0000-000000000001-v1';
@@ -146,7 +146,7 @@ test('Alexa reload with a future deadline resumes from persisted absolute time',
     saveState();
     return state.restTimerEndsAt;
   });
-  await page.reload();
+  await reloadApp(page, { profileId: 'alexa' });
   await expect(page.locator('#sessionTypeSelector')).toBeAttached();
 
   const resumed = await timerSnapshot(page);

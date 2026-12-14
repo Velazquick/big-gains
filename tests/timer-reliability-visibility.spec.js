@@ -88,10 +88,17 @@ test('Adjust presets continue to update an active countdown', async ({ page }) =
   expect(shortDeadline).toBeLessThanOrEqual(Date.now() + 31_000);
   await page.locator('#timerAdjust').click();
   await expect(page.locator('#timerPresets')).toBeVisible();
+  // The initial value is 02:00. Advance Date only, leaving the real
+  // interval responsible for displaying 01:59 on the next tick.
+  const adjustedAt = Date.now();
+  await page.clock.setFixedTime(adjustedAt);
   await page.locator('[data-timer-preset="120"]').click();
   await expect(page.locator('#timerCard')).toHaveAttribute('data-timer-state', 'running');
-  await expect(page.locator('#timerDisplay')).toHaveText(/01:(59|60)/);
-  expect((await jorgeState(page)).restTimerEndsAt).toBeGreaterThan(Date.now() + 118_000);
+  await expect(page.locator('#timerDisplay')).toHaveText('02:00');
+  expect((await jorgeState(page)).restTimerEndsAt).toBe(adjustedAt + 120_000);
+  await page.clock.setFixedTime(adjustedAt + 1000);
+  await expect(page.locator('#timerDisplay')).toHaveText('01:59');
+  expect((await jorgeState(page)).restTimerEndsAt).toBeGreaterThan(adjustedAt + 1000 + 118_000);
 });
 
 test('persisted running rest resumes after reload', async ({ page }) => {

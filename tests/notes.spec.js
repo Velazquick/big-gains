@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { installLocalStorageFixture } from './fixtures/local-storage.js';
-import { jorgeState, openApp } from './helpers/app.js';
+import { jorgeState, openApp, reloadApp } from './helpers/app.js';
 
 test('renders active notes and persists cue, session note, and rest preference', async ({ page }) => {
   await installLocalStorageFixture(page, 'activeWorkoutWithExercises');
@@ -29,13 +29,21 @@ test('starts, resumes, and expires rest with the existing messages', async ({ pa
 
   await page.locator('[data-note-block="0"] summary').click();
   await page.locator('[data-rest-seconds="0"]').selectOption('60');
+  // Control Date only. A real interval must paint both sides of the minute
+  // boundary even when the runner misses a one-second observation window.
+  const start = Date.now();
+  await page.clock.setFixedTime(start);
   await page.getByRole('button', { name: 'Complete Set 1 of 3' }).click();
 
   await expect(page.locator('#timerCard')).not.toHaveClass(/hidden/);
-  await expect(page.locator('#timerDisplay')).toHaveText(/00:(59|60)/);
+  await expect(page.locator('#timerDisplay')).toHaveText('01:00');
+  expect((await jorgeState(page)).restTimerEndsAt).toBe(start + 60_000);
+  await page.clock.setFixedTime(start + 1000);
+  await expect(page.locator('#timerDisplay')).toHaveText('00:59');
   await expect(page.locator('#timerNext')).toHaveText('Seated Machine Chest Press · 1:00 recovery.');
 
-  await page.reload();
+  await reloadApp(page, { profileId: 'jorge' });
+  expect((await jorgeState(page)).restTimerEndsAt).toBe(start + 60_000);
   await expect(page).toHaveTitle('Big Gains');
   await expect(page.locator('#timerCard')).not.toHaveClass(/hidden/);
   await expect(page.locator('#timerNext')).toHaveText('Recover. Your next set is waiting.');
