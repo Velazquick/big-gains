@@ -425,6 +425,11 @@ function saveWorkoutInput(target, text) {
   return value !== null && workoutSessionController.updateSet(index, setIndex, name, value);
 }
 
+function editDraftLabel(draft) {
+  const status = draft.invalid ? 'Incomplete number' : 'Unsaved ' + draft.name;
+  return status + ' · Saved ' + (draft.accepted || 'blank') + (draft.unit ? ' ' + draft.unit : '');
+}
+
 function showEditDraft(input, draft) {
   input.setAttribute('aria-invalid', 'true');
   const row = input.closest('.set-line') || input.closest('label');
@@ -433,8 +438,8 @@ function showEditDraft(input, draft) {
   panel.setAttribute('role', 'group');
   panel.setAttribute('aria-label', 'Unsaved ' + (input.getAttribute('aria-label') || draft.name));
   const label = document.createElement('span');
-  const saved = draft.accepted || 'blank';
-  label.textContent = 'Unsaved ' + draft.name + ' · Saved ' + saved + (draft.unit ? ' ' + draft.unit : '');
+  label.textContent = editDraftLabel(draft);
+  draft.label = label;
   const retry = document.createElement('button'), restore = document.createElement('button');
   retry.type = restore.type = 'button';
   retry.className = 'primary compact';
@@ -481,12 +486,14 @@ function editWorkoutInput(input) {
   if (draft) {
     draft.text = input.value;
     draft.invalid = input.validity.badInput;
+    draft.label.textContent = editDraftLabel(draft);
     return;
   }
-  // An unfinished decimal in a native number control isn't an intentional clear.
-  if (input.validity.badInput) return;
-  if (saveWorkoutInput(target, input.value)) return;
-  const pending = { ...target, text: input.value, invalid: false };
+  // Native number controls expose unfinished numbers as an empty string.
+  // Keep the unresolved flag across redraws so Retry cannot clear the saved value.
+  const invalid = input.validity.badInput;
+  if (!invalid && saveWorkoutInput(target, input.value)) return;
+  const pending = { ...target, text: input.value, invalid };
   editDrafts.add(pending);
   showEditDraft(input, pending);
   renderStaleRecovery();

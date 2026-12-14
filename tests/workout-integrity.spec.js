@@ -840,3 +840,29 @@ test('mutation boundary restores units, notes, cue and rest preference without l
   expect(saved.exercisePreferences[exercise.id]).toEqual({ cue: 'new setup' });
   expect(exercise.displayUnitOverride).toBeUndefined();
 });
+
+test('mutation boundary blocks Finish for an incomplete number even after a redraw', async ({ page }) => {
+  await seed(page, { kind: 'independent' });
+  const field = measurementInput(page, 1);
+  const before = await raw(page);
+  await field.focus();
+  await field.press('End');
+  await field.press('e');
+  expect(await field.evaluate(input => input.validity.badInput)).toBe(true);
+  expect(await raw(page)).toBe(before);
+  await expect(field).toBeFocused();
+  expect(await page.locator('#finishWorkout').isDisabled()).toBe(true);
+  expect(await page.evaluate(() => {
+    renderActive();
+    return workoutSessionController.complete();
+  })).toBe(false);
+  await expect(field).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.locator('[data-edit-draft]')).toContainText(/incomplete/i);
+  await clickCentered(page.locator('[data-retry-edit]'));
+  expect(await raw(page)).toBe(before);
+  await expect(page.locator('#finishWorkout')).toBeDisabled();
+  await clickCentered(page.locator('[data-restore-edit]'));
+  await expect(field).toHaveValue('100');
+  await expect(page.locator('#finishWorkout')).toBeEnabled();
+  expect(await raw(page)).toBe(before);
+});
