@@ -151,7 +151,17 @@ test('precache and runtime writes settle before success and propagate write fail
       cacheStorage: {
         delete: async () => true,
         keys: async () => [],
-        open: async () => ({ match: async () => null, put })
+        open: async () => {
+          const committed = new Set();
+          return {
+            async addAll(requests) {
+              await Promise.all(requests.map(request => put(request, new Response('ok'))));
+              requests.forEach(request => committed.add(request.url));
+            },
+            match: async request => committed.has(request.url) ? new Response('ok') : null,
+            put
+          };
+        }
       },
       fetcher: async () => new Response('ok'),
       baseUrl: 'https://example.test/service-worker.js',

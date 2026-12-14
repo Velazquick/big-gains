@@ -86,3 +86,32 @@ test('native rejection leaves the profile usable and a later explicit check can 
   assert.deepEqual(f.calls, [...initial, ...initial]);
   assert.equal(f.pwa.status().available, false);
 });
+
+test('precache requires a readable successful response for every URL after the batch resolves', async () => {
+  const context = { URL, Request };
+  vm.runInNewContext(readFileSync(new URL('../service-worker-core.js', import.meta.url), 'utf8'), context);
+  const origin = 'https://example.test/fitness/';
+  const coreAssets = ['./index.html', './auth-setup.html', './main.js?v=release'];
+  const calls = [];
+  let unreadable = null;
+  const cache = {
+    async addAll(requests) {
+      calls.push(requests.map(request => [request.url, request.cache]));
+    },
+    async match(request) {
+      return request.url.endsWith('auth-setup.html') ? unreadable : new Response('cached');
+    }
+  };
+  const worker = context.BigGainsServiceWorkerCore.createRuntime({
+    manifest: { cacheName: 'current', coreAssets, styles: [], scripts: [] },
+    cacheStorage: { async open(name) { assert.equal(name, 'current'); return cache; } },
+    baseUrl: origin + 'service-worker.js'
+  });
+  await assert.rejects(worker.precache(), /Required asset missing.*auth-setup\.html/);
+  assert.deepEqual(calls, [coreAssets.map(path => [new URL(path, origin).href, 'reload'])]);
+  unreadable = new Response('', { status: 503 });
+  await assert.rejects(worker.precache(), /Required asset missing.*auth-setup\.html/);
+  unreadable = new Response('ready');
+  await worker.precache();
+  assert.equal(calls.length, 3);
+});
