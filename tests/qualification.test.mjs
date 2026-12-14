@@ -15,7 +15,7 @@ const inventory = ['chromium', 'webkit'].flatMap(project =>
 const identity = { sha: 'checkout', tree: 'tree', candidate: 'head', run: 'run', attempt: '1' };
 
 function fixture(extended = true) {
-  const jobs = Object.fromEntries(['contracts', 'database', 'chromium', 'webkit', 'astra', 'train', 'journal']
+  const jobs = Object.fromEntries(['contracts', 'database', 'chromium', 'webkit', 'astra', 'journal']
     .map((job, i) => [job, { result: extended || i < 4 ? 'success' : 'skipped' }]));
   const lanes = ['contracts', 'postgres', 'chromium-a', 'chromium-b', 'webkit', 'pwa-repeat'];
   if (extended) lanes.push('astra-node', 'astra-mobile', 'astra-webkit', 'train', 'picker-repeat', 'journal', 'journal-postgres');

@@ -123,7 +123,11 @@ jobs:
     # Keep the original single-worker prefix and Apple's networking backend.
     # Budget the native collection, evidence checkpoint and new PWA process separately.
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    # A single Apple runner avoids two more independent allocation failures.
+    # Preserve a fresh CLI and evidence for every supplemental collection.
+    timeout-minutes: 95
+    env:
+      EXTENDED: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/qualification-stack-') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -164,6 +168,34 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         timeout-minutes: 7
         run: node scripts/qualification/run.mjs browser pwa-repeat
+      - name: Checkpoint the independent PWA lifetime
+        if: always()
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 3
+        with:
+          name: diagnostics-${{ github.run_attempt }}-pwa-repeat
+          path: |
+            playwright-report/pwa-repeat/
+            test-results/pwa-repeat/
+            qualification-data/
+          retention-days: 7
+      - name: Astra interaction and presentation in iPhone WebKit
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && env.EXTENDED == 'true' }}
+        timeout-minutes: 12
+        run: node scripts/qualification/run.mjs browser astra-webkit
+      - name: Add Chromium for dual-engine Train regression
+        id: dual
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && env.EXTENDED == 'true' }}
+        timeout-minutes: 6
+        run: npx playwright install --with-deps chromium
+      - name: Train physical acceptance regression in both engines
+        if: ${{ !cancelled() && steps.dual.outcome == 'success' }}
+        timeout-minutes: 7
+        run: node scripts/qualification/run.mjs browser train
+      - name: Repeat picker history return in both engines
+        if: ${{ !cancelled() && steps.dual.outcome == 'success' }}
+        timeout-minutes: 5
+        run: node scripts/qualification/run.mjs browser picker-repeat
       - name: Capture native inventory after WebKit
         if: ${{ always() && steps.ready.outcome == 'success' }}
         run: ps -Ao pid,ppid,stat,rss,comm > native-process-observation/after.txt
@@ -178,10 +210,14 @@ jobs:
         if: always()
         timeout-minutes: 3
         with:
-          name: diagnostics-${{ github.run_attempt }}-pwa-repeat
+          name: diagnostics-${{ github.run_attempt }}-native
           path: |
-            playwright-report/pwa-repeat/
-            test-results/pwa-repeat/
+            playwright-report/astra-webkit/
+            test-results/astra-webkit/
+            playwright-report/train/
+            test-results/train/
+            playwright-report/picker-repeat/
+            test-results/picker-repeat/
             native-process-observation/
           if-no-files-found: warn
           retention-days: 7
@@ -189,10 +225,6 @@ jobs:
   astra:
     if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/qualification-stack-') }}
     uses: ./.github/workflows/astra-focused.yml
-
-  train:
-    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/qualification-stack-') }}
-    uses: ./.github/workflows/train-acceptance.yml
 
   journal:
     if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/qualification-stack-') }}
@@ -202,7 +234,7 @@ jobs:
   # successful reusable workflow, cannot supply its own completed evidence.
   playwright:
     if: ${{ always() }}
-    needs: [contracts, database, chromium, webkit, astra, train, journal]
+    needs: [contracts, database, chromium, webkit, astra, journal]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -45,7 +45,7 @@ npm test
 npx playwright test --workers=1
 ```
 
-Both modes must pass the complete current inventory with zero expected failures. The normal command runs the four download-bearing files in their own single-worker process and the remainder at normal parallelism. The serial command exercises all files in one continuous collection. Preserve the original logs, HTML report and traces from each command separately.
+Both modes must pass the complete current inventory with zero expected failures. The normal command runs the four download-bearing files in their own single-worker process and the remainder in parallel (two workers on Windows with at least four logical CPUs). The serial command exercises all files in one continuous collection. Preserve the original logs, HTML report and traces from each command separately.
 
 V69 coverage in `tests/timer-reliability-visibility.spec.js` and `tests/workout-mode.spec.js` verifies that an inactive rest has no visible timer, Skip hides immediately, READY hides after its existing three-second feedback window, and the next qualifying set starts a fresh visible countdown. It also freezes the visually hidden but accessible sound-toggle status, the bottom Add Exercise action's existing Library/session-controller flow, and its separate 44px-or-larger mobile touch target. Existing timer characterization, workout/session ownership, mobile presentation, retrospective, profile isolation, local-first cloud failure, and offline suites remain the compatibility contract.
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { availableParallelism } from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { checkInventory, equalCases, nodeFiles, nodeFloors, needsExtended, plan, suites, verifyGate } from './plan.mjs';
@@ -72,6 +73,9 @@ function browser(lane, inventory) {
   // Leave three minutes for reporter flush before the external step watchdog.
   if (ci && lane === 'webkit') args.push('--global-timeout=2100000');
   if (!parallel) args.push('--workers=1');
+  // Three Windows four-worker runs saw 60–176 second cleanup stalls.
+  // Keep parallel isolation, but bound concurrent native browser lifetimes.
+  else if (!ci && process.platform === 'win32' && availableParallelism() >= 4) args.push('--workers=2');
   if (grep) args.push('--grep', grep);
   if (repeat) args.push('--repeat-each=' + repeat);
   execute(process.execPath, args, {env: {

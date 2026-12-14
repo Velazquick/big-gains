@@ -44,37 +44,3 @@ jobs:
             test-results/
           if-no-files-found: warn
           retention-days: 7
-
-  astra-webkit:
-    runs-on: macos-15-intel
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npx playwright install --with-deps webkit
-      - run: node scripts/qualification/run.mjs browser astra-webkit
-        timeout-minutes: 12
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: qualification-${{ github.run_attempt }}-astra-webkit
-          path: qualification-data/
-          if-no-files-found: error
-          retention-days: 14
-      - uses: actions/upload-artifact@v7
-        if: always()
-        timeout-minutes: 3
-        with:
-          name: diagnostics-${{ github.run_attempt }}-astra-webkit
-          path: |
-            playwright-report/
-            test-results/
-          if-no-files-found: warn
-          retention-days: 7

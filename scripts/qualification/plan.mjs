@@ -104,7 +104,7 @@ export function needsExtended(event, ref) {
 // Main pushes must also pass them before calling the existing deployment workflow.
 export function verifyGate({ jobs, extended, identity, inventory, receipts }) {
   const required = ['contracts', 'database', 'chromium', 'webkit'];
-  const extra = ['astra', 'train', 'journal'];
+  const extra = ['astra', 'journal'];
   assert.deepEqual(Object.keys(jobs).sort(), [...required, ...extra].sort(), 'Unexpected workflow graph');
   for (const job of required) assert.equal(jobs[job].result, 'success', job + ' must succeed');
   for (const job of extra) assert.equal(jobs[job].result, extended ? 'success' : 'skipped', job + ' wrong disposition');
