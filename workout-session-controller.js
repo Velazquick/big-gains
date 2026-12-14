@@ -174,6 +174,8 @@
     onRuntimeCleared = () => {},
     onPersistenceFailed = () => {},
     onSetFeedback = () => {},
+    hasPendingEdits = () => false,
+    applyGuidance = () => false,
     renderActiveSession = () => {},
     renderLoadedSession = () => {},
     renderActiveMutation = () => {},
@@ -245,10 +247,81 @@
 
     let completionGeneration = 0;
 
-    function persistActiveMutation() {
+    // The writer reads live objects synchronously. Restore the same arrays and
+    // their original members on refusal, including a partially applied splice.
+    function commitMutation(fields, change, failure, retry = 'Check device storage and try again.', { collections = [], rollback } = {}) {
+      const previous = fields.map(([target, key]) => ({ target, key, present: Object.hasOwn(target, key), value: target[key] }));
+      const contents = collections.map(array => [array, array.slice()]);
+      function restore() {
+        for (const [array, members] of contents) {
+          array.length = 0;
+          for (const member of members) array.push(member);
+        }
+        for (const { target, key, present, value } of previous) {
+          if (present) target[key] = value;
+          else delete target[key];
+        }
+        rollback?.();
+      }
+      try {
+        if (change() === false) { restore(); return false; }
+        if (persist()?.committed !== true) throw new Error('Workout change was not committed.');
+      } catch (error) {
+        restore();
+        const protectedSave = String(error?.code).startsWith('local-');
+        setFeedback(failure + (protectedSave
+          ? ' Reopen your saved workout after recovery or close the other tab.'
+          : ' ' + retry));
+        return false;
+      }
+      return true;
+    }
+
+    function afterCommit(effect, rendersControls = false) {
+      try { effect(); }
+      catch (error) {
+        console.warn('Workout change saved; follow-up failed.', error);
+        setFeedback('Workout change saved. Reopen the workout to refresh the display.', {
+          checkControls: rendersControls || effect === renderActiveMutation
+        });
+      }
+    }
+
+    function unresolvedEdits() {
+      if (!hasPendingEdits(getActiveWorkout())) return false;
+      setFeedback('Unsaved edits. Retry or restore the highlighted fields first.');
+      return true;
+    }
+
+    function mutateActive(change, { fields = [], collections = [], editing = false, ready = false,
+      effects = [renderActiveMutation], failure = 'Workout change not saved.' } = {}) {
+      const current = getActiveWorkout();
+      if (!current || (!editing && unresolvedEdits())) return false;
       completionGeneration++;
-      persist();
-      renderHero();
+      const position = [[current, 'focusedExerciseId'], ...current.exercises.map(item => [item, 'collapsed'])];
+      if (!commitMutation([...fields, ...position], change, failure, undefined, { collections })) return false;
+      setFeedback('');
+      if (ready) afterCommit(acknowledgeTimerReady);
+      afterCommit(renderHero);
+      for (const effect of effects) afterCommit(effect, effect !== renderLibraryMutation);
+      return true;
+    }
+
+    function beginCommitted(day, origin, populate, scroll) {
+      const previousDay = getSelectedDay();
+      completionGeneration++;
+      const success = commitMutation([], () => {
+        const session = begin(day, origin);
+        populate(session);
+      }, 'Workout not saved.', undefined, {
+        rollback: () => { setActiveWorkout(null); setSelectedDay(previousDay); }
+      });
+      if (!success) return null;
+      setFeedback('');
+      observe('workout_started', origin ? 'program' : 'freeform');
+      afterCommit(renderHero);
+      afterCommit(() => renderActiveSession(scroll), true);
+      return getActiveWorkout();
     }
 
     function focusExercise(index) {
@@ -280,12 +353,7 @@
 
     function start(day = getSelectedDay(), { loadRoutine: shouldLoad = true, scroll = true } = {}) {
       if (getActiveWorkout()) return resume(scroll);
-      begin(day);
-      if (shouldLoad) appendRoutine(day);
-      persistActiveMutation();
-      observe('workout_started', 'freeform');
-      renderActiveSession(scroll);
-      return getActiveWorkout();
+      return beginCommitted(day, null, () => { if (shouldLoad) appendRoutine(day); }, scroll);
     }
 
     function startProgram(materialization, { scroll = true } = {}) {
@@ -299,18 +367,13 @@
         || definitions.some(definition => !definition)) {
         throw new Error('A Program session requires one complete pinned Routine materialization.');
       }
-      const current = begin(day, programOrigin);
-      definitions.forEach((definition, index) => {
-        current.exercises.push(makeExercise(definition, prescriptions[index], {
-          source: 'program_routine',
-          day,
-          programOrigin
-        }));
-      });
-      persistActiveMutation();
-      observe('workout_started', 'program');
-      renderActiveSession(scroll);
-      return current;
+      return beginCommitted(day, programOrigin, current => {
+        definitions.forEach((definition, index) => {
+          current.exercises.push(makeExercise(definition, prescriptions[index], {
+            source: 'program_routine', day, programOrigin
+          }));
+        });
+      }, scroll);
     }
 
     function resume(scroll = true, { enterMode = true } = {}) {
@@ -323,6 +386,7 @@
 
     function replace(day = getSelectedDay(), { loadRoutine: shouldLoad = true, scroll = true } = {}) {
       if (!getActiveWorkout()) return start(day, { loadRoutine: shouldLoad, scroll });
+      if (unresolvedEdits()) return false;
       const previous = getActiveWorkout(), previousDay = getSelectedDay(), state = getState(), previousDeadline = state.restTimerEndsAt;
       let replacement;
       try {
@@ -338,56 +402,51 @@
         return false;
       }
       clearCommittedRuntime(false);
-      renderHero();
-      renderActiveSession(scroll);
+      afterCommit(renderHero);
+      afterCommit(() => renderActiveSession(scroll), true);
       return replacement;
     }
 
     function loadRoutine(day = getSelectedDay(), { scroll = true } = {}) {
-      if (!getActiveWorkout()) return start(day, { loadRoutine: true, scroll });
-      appendRoutine(day);
-      persistActiveMutation();
-      renderLoadedSession(scroll);
-      return getActiveWorkout();
+      const current = getActiveWorkout();
+      if (!current) return start(day, { loadRoutine: true, scroll });
+      const saved = mutateActive(() => { appendRoutine(day); }, {
+        collections: [current.exercises], effects: [() => renderLoadedSession(scroll)]
+      });
+      return saved ? current : null;
     }
 
     function repairEmpty(session = getActiveWorkout(), { scroll = false } = {}) {
-      const current = getActiveWorkout();
-      if (session !== current || !session || !Array.isArray(session.exercises)
+      if (session !== getActiveWorkout() || !session || !Array.isArray(session.exercises)
         || session.exercises.length || !routineEngine.hasRoutine(session.type)) return false;
-      const added = appendRoutine(session.type);
-      if (!added) return false;
-      persistActiveMutation();
-      renderLoadedSession(scroll);
-      return true;
+      return mutateActive(() => appendRoutine(session.type) > 0, {
+        collections: [session.exercises], effects: [() => renderLoadedSession(scroll)]
+      });
     }
 
     function addExercise(id, { scroll = true } = {}) {
       const definition = exerciseCatalog.getById(id);
-      if (!definition) return getActiveWorkout();
-      const created = !getActiveWorkout();
-      if (created) begin(getSelectedDay());
       const current = getActiveWorkout();
-      if (current.exercises.some(exercise => exercise.id === id)) return current;
-      current.exercises.push(makeExercise(definition, null, { source: 'current_workout', day: current.type }));
-      persistActiveMutation();
-      if (created) renderActiveSession(scroll);
-      else renderLoadedSession(scroll);
-      return current;
+      if (!definition || current?.exercises.some(exercise => exercise.id === id)) return current;
+      const append = session => session.exercises.push(makeExercise(definition, null, { source: 'current_workout', day: session.type }));
+      if (!current) return beginCommitted(getSelectedDay(), null, append, scroll);
+      return mutateActive(() => append(current), {
+        collections: [current.exercises], effects: [() => renderLoadedSession(scroll)]
+      }) ? current : null;
     }
 
     function moveExercise(from, direction) {
-      if (!moveExerciseState(getActiveWorkout(), from, direction)) return false;
-      persistActiveMutation();
-      renderActiveMutation();
-      return true;
+      const current = getActiveWorkout();
+      return !!current && mutateActive(() => moveExerciseState(current, from, direction), {
+        collections: [current.exercises], failure: 'Exercise order not saved.'
+      });
     }
 
-    function toggleExercise(index) {
-      if (!toggleExerciseState(getActiveWorkout(), index)) return false;
-      persistActiveMutation();
-      renderActiveMutation();
-      return true;
+    function toggleExercise(index, { expanded = false } = {}) {
+      return mutateActive(() => {
+        if (expanded) focusExercise(index);
+        return toggleExerciseState(getActiveWorkout(), index);
+      });
     }
 
     function removeExercise(index, { confirmed = false } = {}) {
@@ -397,11 +456,11 @@
       if (exercise.sets?.some(setHasEnteredData) && !confirmed) {
         return { removed: false, confirmationRequired: true, exerciseId: exercise.id || null };
       }
-      current.exercises.splice(index, 1);
-      persistActiveMutation();
-      renderActiveMutation();
-      renderLibraryMutation();
-      return { removed: true, confirmationRequired: false, exerciseId: exercise.id || null };
+      const removed = mutateActive(() => { current.exercises.splice(index, 1); }, {
+        collections: [current.exercises], effects: [renderActiveMutation, renderLibraryMutation],
+        failure: 'Exercise removal not saved.'
+      });
+      return { removed, confirmationRequired: false, exerciseId: exercise.id || null };
     }
 
     function requiresExerciseSwapConfirmation(index) {
@@ -431,11 +490,11 @@
       // Unit preference belongs to this slot; loads/sets and guidance do not transfer.
       if (['lb', 'kg'].includes(exercise.displayUnitOverride)) replacement.displayUnitOverride = exercise.displayUnitOverride;
       replacement.collapsed = exercise.collapsed;
-      current.exercises.splice(index, 1, replacement);
-      if (current.focusedExerciseId === exercise.id) current.focusedExerciseId = replacement.id;
-      persistActiveMutation();
-      renderActiveMutation();
-      renderLibraryMutation();
+      const swapped = mutateActive(() => {
+        current.exercises.splice(index, 1, replacement);
+        if (current.focusedExerciseId === exercise.id) current.focusedExerciseId = replacement.id;
+      }, { collections: [current.exercises], effects: [renderActiveMutation, renderLibraryMutation], failure: 'Swap not saved.' });
+      if (!swapped) return { swapped: false, confirmationRequired: false };
       observe('exercise_swapped');
       return { swapped: true, confirmationRequired: false, exerciseId: replacement.id, replacedExerciseId: exercise.id };
     }
@@ -446,8 +505,6 @@
       const working = exercise.sets.filter(set => !set.warmup);
       const recent = working.at(-1);
       const valid = value => value !== '' && Number.isFinite(Number(value)) && Number(value) >= 0;
-      focusExercise(exerciseIndex);
-      acknowledgeTimerReady();
       const set = {
         id: createId(),
         weight: valid(recent?.weight) ? Number(recent.weight) : '',
@@ -457,10 +514,15 @@
         warmup: false,
         completed: false
       };
-      exercise.sets.push(set);
-      persistActiveMutation();
-      renderActiveMutation();
-      return set;
+      return insertSet(exerciseIndex, exercise, exercise.sets.length, set);
+    }
+
+    function insertSet(index, exercise, position, set) {
+      const added = mutateActive(() => {
+        exercise.sets.splice(position, 0, set);
+        focusExercise(index);
+      }, { collections: [exercise.sets], ready: true, failure: 'New set not saved.' });
+      return added ? set : null;
     }
 
     // Session-only addition: never read or write Routine/Program prescription.
@@ -471,12 +533,7 @@
       const copy = value => value !== '' && value != null && Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : '';
       const set = { id: createId(), weight: copy(previous?.weight), reps: copy(previous?.reps), warmup: true, completed: false };
       const lastWarmup = exercise.sets.findLastIndex(item => item.warmup);
-      exercise.sets.splice(lastWarmup + 1, 0, set);
-      focusExercise(exerciseIndex);
-      acknowledgeTimerReady();
-      persistActiveMutation();
-      renderActiveMutation();
-      return set;
+      return insertSet(exerciseIndex, exercise, lastWarmup + 1, set);
     }
 
     function setHasEnteredData(set) {
@@ -490,33 +547,61 @@
       const set = exercise?.sets?.[setIndex];
       if (!set) return { removed: false, confirmationRequired: false };
       if (setHasEnteredData(set) && !confirmed) return { removed: false, confirmationRequired: true, setId: set.id || null };
-      exercise.sets.splice(setIndex, 1);
-      resolveActiveIndex(current);
-      acknowledgeTimerReady();
-      persistActiveMutation();
-      renderActiveMutation();
-      return { removed: true, confirmationRequired: false, setId: set.id || null };
+      const removed = mutateActive(() => {
+        exercise.sets.splice(setIndex, 1);
+        resolveActiveIndex(current);
+      }, { collections: [exercise.sets], ready: true, failure: 'Set removal not saved.' });
+      return { removed, confirmationRequired: false, setId: set.id || null };
+    }
+
+    function writeMeasurement(exerciseIndex, setIndex, field, value, editing) {
+      const set = getActiveWorkout()?.exercises?.[exerciseIndex]?.sets?.[setIndex];
+      if (!set || !['weight', 'reps', 'duration', 'distance'].includes(field)
+        || (value !== '' && !Number.isFinite(value))) return false;
+      return mutateActive(() => {
+        focusExercise(exerciseIndex);
+        set[field] = value;
+      }, {
+        fields: [[set, field]], editing, ready: true, effects: editing ? [] : [renderActiveMutation],
+        failure: 'Measurement not saved.'
+      });
     }
 
     function updateSet(exerciseIndex, setIndex, field, value) {
-      const set = getActiveWorkout()?.exercises?.[exerciseIndex]?.sets?.[setIndex];
-      if (!set) return false;
-      focusExercise(exerciseIndex);
-      acknowledgeTimerReady();
-      set[field] = value === '' ? '' : Number(value);
-      persistActiveMutation();
-      return true;
+      return writeMeasurement(exerciseIndex, setIndex, field, value === '' ? '' : Number(value), true);
     }
 
     function adjustSet(exerciseIndex, setIndex, field, adjustment) {
       const set = getActiveWorkout()?.exercises?.[exerciseIndex]?.sets?.[setIndex];
-      if (!set) return false;
-      focusExercise(exerciseIndex);
-      acknowledgeTimerReady();
-      set[field] = Math.max(0, (Number(set[field]) || 0) + Number(adjustment));
-      persistActiveMutation();
-      renderActiveMutation();
-      return true;
+      const value = Math.max(0, (Number(set?.[field]) || 0) + Number(adjustment));
+      return writeMeasurement(exerciseIndex, setIndex, field, value, false);
+    }
+
+    function updateExercise(index, field, value) {
+      const exercise = getActiveWorkout()?.exercises?.[index];
+      if (!exercise) return false;
+      if (field === 'displayUnitOverride' && ['kg', 'lb'].includes(value)) {
+        return mutateActive(() => { exercise.displayUnitOverride = value; }, { fields: [[exercise, field]] });
+      }
+      if (field === 'goalGuidance') {
+        const fields = exercise.sets.flatMap(set => [[set, 'weight'], [set, 'reps']]);
+        return mutateActive(() => applyGuidance(exercise), { fields: [[exercise, field], ...fields] });
+      }
+      if (!['note', 'restSeconds', 'cue'].includes(field)) return false;
+      const fields = [[exercise, field]];
+      const preferences = getState().exercisePreferences;
+      const shared = field !== 'note';
+      if (shared) {
+        fields.push([preferences, exercise.id]);
+        if (preferences[exercise.id]) fields.push([preferences[exercise.id], field]);
+      }
+      return mutateActive(() => {
+        if (field !== 'cue') {
+          focusExercise(index);
+          exercise[field] = value;
+        }
+        if (shared) (preferences[exercise.id] ||= {})[field] = value;
+      }, { fields, editing: true, effects: [], failure: 'Exercise details not saved.' });
     }
 
     function setFeedback(message, options) {
@@ -524,49 +609,18 @@
       catch (error) { console.warn('Set feedback unavailable.', error); }
     }
 
-    // The synchronous profile writer reads the live session. Keep a field-level
-    // undo log so a refusal cannot replace the workout or discard other edits.
-    function commitSetMutation(fields, change, failure, retry = 'Check device storage and try again.') {
-      const previous = fields.map(([target, key]) => ({ target, key, present: Object.hasOwn(target, key), value: target[key] }));
-      try {
-        // The profile writer enforces ownership and recovery. Local logging
-        // remains available without the optional backup client.
-        change();
-        if (persist()?.committed !== true) throw new Error('Set change was not committed.');
-      } catch (error) {
-        for (const { target, key, present, value } of previous) {
-          if (present) target[key] = value;
-          else delete target[key];
-        }
-        const protectedSave = String(error?.code).startsWith('local-');
-        setFeedback(failure + (protectedSave
-          ? ' Reopen your saved workout after recovery or close the other tab.'
-          : ' ' + retry));
-        return false;
-      }
-      return true;
-    }
-
-    function afterSetCommit(effect) {
-      try { effect(); }
-      catch (error) {
-        console.warn('Set saved; follow-up failed.', error);
-        setFeedback('Set change saved. Reopen the workout to refresh the display.', { checkControls: effect === renderActiveMutation });
-      }
-    }
-
     function toggleSetCompleted(exerciseIndex, setIndex) {
       const current = getActiveWorkout();
       const exercise = current?.exercises?.[exerciseIndex];
       const set = exercise?.sets?.[setIndex];
-      if (!set) return false;
+      if (!set || unresolvedEdits()) return false;
       const measurement = resolveMeasurement(exercise);
       if (!isCompletableSet(exercise, set, measurement || resolveLoadMode(exercise))) return false;
       const completing = !set.completed;
       const usesLoad = ['load_reps', 'assistance_reps', 'load_duration', 'load_distance'].includes(measurement?.trackingModel || 'load_reps');
       const normalizeBlank = !usesLoad || ['bodyweight_plus_external', 'assistance'].includes(measurement?.loadSemantics?.resistanceSemantics);
       const generation = ++completionGeneration;
-      const committed = commitSetMutation([
+      const committed = commitMutation([
         [current, 'focusedExerciseId'], [exercise, 'collapsed'], [set, 'weight'], [set, 'completed']
       ], () => {
         current.focusedExerciseId = exercise.id;
@@ -577,18 +631,18 @@
       if (!committed) return false;
 
       setFeedback('');
-      afterSetCommit(acknowledgeTimerReady);
-      afterSetCommit(renderHero);
-      afterSetCommit(renderActiveMutation);
+      afterCommit(acknowledgeTimerReady);
+      afterCommit(renderHero);
+      afterCommit(renderActiveMutation);
       if (!completing) return true;
 
       let restFailed = false;
-      afterSetCommit(() => {
+      afterCommit(() => {
         restFailed = startRestTimer(exerciseIndex) === false;
         if (restFailed) setFeedback('Set saved. New rest timer could not start. Time this rest manually.');
       });
       const ownerId = current.id, exerciseId = exercise.id, setId = set.id;
-      afterSetCommit(() => scheduleAfterCompletion(() => {
+      afterCommit(() => scheduleAfterCompletion(() => {
         const live = getActiveWorkout();
         if (generation !== completionGeneration || live !== current || live.id !== ownerId
           || live.focusedExerciseId !== exerciseId || exercise.collapsed
@@ -599,21 +653,21 @@
         // Advancement owns only presentation state, never the accepted set or rest.
         let result;
         const fields = [[live, 'focusedExerciseId'], ...live.exercises.map(item => [item, 'collapsed'])];
-        if (!commitSetMutation(fields, () => { result = advanceAfterCompletion(live, exerciseIndex); },
+        if (!commitMutation(fields, () => { result = advanceAfterCompletion(live, exerciseIndex); },
           restFailed ? 'Set saved. Time this rest manually. Exercise position not saved.' : 'Set saved. Exercise position not saved.',
           'Open the next exercise manually.')) return;
         const advancedGeneration = completionGeneration;
         const isCurrent = () => completionGeneration === advancedGeneration && getActiveWorkout() === live;
-        afterSetCommit(renderHero);
-        afterSetCommit(renderActiveMutation);
-        afterSetCommit(() => onCompletionAdvanced(result, isCurrent));
+        afterCommit(renderHero);
+        afterCommit(renderActiveMutation);
+        afterCommit(() => onCompletionAdvanced(result, isCurrent));
       }));
       return true;
     }
 
     function complete() {
       const current = getActiveWorkout();
-      if (!current || !canResolveSession()) return false;
+      if (!current || unresolvedEdits() || !canResolveSession()) return false;
       const completed = current.exercises
         .map(({ displayUnitOverride: ignoredExerciseUnit, ...exercise }) => ({ ...exercise, sets: exercise.sets.filter(set => set.completed) }))
         .filter(exercise => exercise.sets.length);
@@ -729,6 +783,7 @@
       addWarmupSet,
       removeSet,
       updateSet,
+      updateExercise,
       adjustSet,
       toggleSetCompleted,
       complete,

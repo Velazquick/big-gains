@@ -605,3 +605,238 @@ test('set transaction respects managed recovery protection without depending on 
   expect(saved.activeWorkout.exercises[0].sets[1].completed).toBe(true);
   expect(saved.restTimerEndsAt).toBeGreaterThan(0);
 });
+
+const measurementInput = (page, index, field = 'weight') => page.locator('input[data-ei="0"][data-si="' + index + '"][data-field="' + field + '"]');
+
+test('mutation boundary keeps a failed edit as a local draft through clock, other saves and Finish', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await seed(page, { kind: 'independent', empty: true });
+  await clickCentered(mark(page, 1));
+  const field = measurementInput(page, 1);
+  const before = await raw(page);
+  const accepted = JSON.parse(before);
+  await page.waitForFunction(() => !BigGainsCloudSync.status().capturePending);
+  const queue = await page.evaluate(() => {
+    window.__signals = [];
+    for (const name of ['BigGainsCloudSync', 'BigGainsProgramPortability']) {
+      const port = window[name];
+      window[name] = { ...port, captureLocalSnapshot(...args) {
+        const view = args[1]?.stateSnapshot?.activeWorkout || active;
+        window.__signals.push([name, view?.exercises[0].sets[1].weight]);
+        return port.captureLocalSnapshot(...args);
+      } };
+    }
+    return BigGainsCloudSync.queue.pending();
+  });
+  await failProfileWrite(page);
+  await field.fill('205');
+  expect(await page.evaluate(() => {
+    renderWorkoutClock();
+    return [active.exercises[0].sets[1].weight, state.restTimerEndsAt, window.__signals, BigGainsCloudSync.queue.pending()];
+  })).toEqual([100, accepted.restTimerEndsAt, [], queue]);
+  expect(await raw(page)).toBe(before);
+  await expect(field).toHaveValue('205');
+  await expect(field).toBeFocused();
+  await expect(field).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.locator('[data-edit-draft]')).toContainText(/100/);
+  await expect(page.locator('#finishWorkout')).toBeDisabled();
+  await page.evaluate(() => window.__restoreProfile());
+  await field.fill('209.5');
+  expect(await page.evaluate(() => workoutSessionController.complete())).toBe(false);
+  await measurementInput(page, 2, 'reps').fill('12');
+  await page.evaluate(() => { window.dispatchEvent(new Event('pagehide')); renderActive(); });
+  await expect(field).toHaveValue('209.5');
+  expect(await page.evaluate(() => window.__signals.every(([, value]) => value === 100))).toBe(true);
+  const updated = JSON.parse(await raw(page));
+  expect(updated.activeWorkout.exercises[0].sets[1].weight).toBe(100);
+  expect(updated.activeWorkout.exercises[0].sets[2].reps).toBe(12);
+  await clickCentered(page.locator('[data-restore-edit]'));
+  await expect(field).toHaveValue('100');
+  await expect(field).toBeFocused();
+  await clickCentered(page.locator('#finishWorkout'));
+  await expect(page.locator('.completion-set-value')).toHaveText(['100 lb × 8']);
+  const finished = JSON.parse(await raw(page));
+  expect(finished.workouts[0].exercises[0].sets).toEqual([accepted.activeWorkout.exercises[0].sets[1]]);
+  expect(finished.prs).toEqual(await page.evaluate(() => derivePersonalRecords().records));
+});
+
+test('mutation boundary requires fresh confirmation after a rejected working set removal', async ({ page }) => {
+  await seed(page);
+  const before = await raw(page);
+  const remove = page.locator('[data-remove-set][data-ei="0"][data-si="1"]');
+  await clickCentered(remove);
+  await failProfileWrite(page);
+  await remove.focus();
+  const position = await page.evaluate(() => window.scrollY);
+  await remove.press('Space');
+  expect(await page.evaluate(() => active.exercises[0].sets.map(set => set.id))).toEqual(
+    JSON.parse(before).activeWorkout.exercises[0].sets.map(set => set.id));
+  expect(await raw(page)).toBe(before);
+  await expect(remove).toBeFocused();
+  expect(await page.evaluate(() => window.scrollY)).toBe(position);
+  await expect(remove).not.toHaveClass(/is-confirming/);
+  await expect(page.locator('#setSaveFeedback')).toContainText(/not saved/i);
+  await page.evaluate(() => window.__restoreProfile());
+  await clickCentered(remove);
+  await expect(remove).toHaveClass(/is-confirming/);
+  expect(await raw(page)).toBe(before);
+  await clickCentered(remove);
+  expect(JSON.parse(await raw(page)).activeWorkout.exercises[0].sets.map(set => set.id)).toEqual(
+    ['active-warmup-1','active-working-2','active-working-3']);
+});
+
+outageTest('mutation boundary retries an offline kg warm-up exactly once and reloads only accepted facts', async ({ page, baseURL, setAppNetworkUnavailable }) => {
+  await seed(page, { empty: true, baseURL });
+  await waitForControlledAppShell(page);
+  await clickCentered(page.locator('[data-exercise-unit="kg"][data-ei="0"]'));
+  const field = measurementInput(page, 0);
+  await setAppNetworkUnavailable(true);
+  try {
+    await failProfileWrite(page);
+    await field.fill('');
+    const retry = page.locator('[data-retry-edit]');
+    await field.fill('22.75');
+    await clickCentered(retry);
+    expect(await page.evaluate(() => [window.__profileAttempts, active.exercises[0].sets[0].weight])).toEqual([2, 45]);
+    await page.evaluate(() => {
+      window.__restoreProfile();
+      window.__oldRetry = document.querySelector('[data-retry-edit]');
+      window.__captures = 0;
+      window.BigGainsCloudSync = { ...BigGainsCloudSync, captureLocalSnapshot() {
+        window.__captures++;
+        return Promise.reject(new Error('offline synthetic'));
+      } };
+    });
+    await clickCentered(retry);
+    await expect(retry).toHaveCount(0);
+    await expect(field).toHaveValue('22.75');
+    await page.evaluate(() => window.__oldRetry.click());
+    expect(await page.evaluate(() => window.__captures)).toBe(1);
+    const saved = JSON.parse(await raw(page));
+    expect(saved.activeWorkout.exercises[0].sets[0].weight).toBeCloseTo(22.75 / 0.45359237, 7);
+    expect(saved.restTimerEndsAt).toBeNull();
+    await failProfileWrite(page);
+    await measurementInput(page, 1).fill('199');
+    await expect(retry).toBeVisible();
+    await page.evaluate(() => window.__restoreProfile());
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(field).toHaveValue('22.75');
+    await expect(measurementInput(page, 1)).toHaveValue('45.359');
+    await expect(retry).toHaveCount(0);
+    expect(JSON.parse(await raw(page)).activeWorkout.id).toBe(saved.activeWorkout.id);
+  } finally { await setAppNetworkUnavailable(false); }
+});
+
+test('mutation boundary keeps Program facts, backup inputs and receipt through a failed step and removal', async ({ page }) => {
+  await installLocalStorageFixture(page, 'blankJorge');
+  await open(page);
+  await createProgramFixture(page);
+  const origin = await page.evaluate(() => {
+    const session = BigGainsProgramSetup.startNextProgramSession();
+    workoutSessionController.updateSet(0, 1, 'weight', 195);
+    workoutSessionController.updateSet(0, 1, 'reps', 5);
+    workoutSessionController.toggleSetCompleted(0, 1);
+    return session.programOrigin;
+  });
+  const before = await raw(page);
+  const row = JSON.parse(before).activeWorkout.exercises[0].sets[1];
+  await failProfileWrite(page);
+  const rejected = await page.evaluate(() => {
+    const c = workoutSessionController;
+    return [c.adjustSet(0, 1, 'weight', 5), c.removeSet(0, 1, {confirmed:true}).removed,
+      c.removeExercise(0, {confirmed:true}).removed, c.swapExercise(0, 'lat-pulldown', {confirmed:true}).swapped];
+  });
+  expect(rejected).toEqual([false, false, false, false]);
+  expect(await raw(page)).toBe(before);
+  await page.evaluate(() => {
+    window.__restoreProfile();
+    window.__completedCaptures = [];
+    const port = window.BigGainsProgramPortability;
+    window.BigGainsProgramPortability = { ...port, captureLocalSnapshot(profileId, options) {
+      window.__completedCaptures.push(structuredClone(options.stateSnapshot.workouts[0]));
+      return port.captureLocalSnapshot(profileId, options);
+    } };
+  });
+  await clickCentered(page.locator('#finishWorkout'));
+  await expect(page.locator('#completionWorkingSets')).toHaveText('1');
+  await expect(page.locator('.completion-set-value')).toHaveText(['195 lb × 5']);
+  const saved = JSON.parse(await raw(page));
+  expect(saved.workouts).toHaveLength(1);
+  expect(saved.workouts[0].exercises[0].sets).toEqual([row]);
+  expect(saved.workouts[0].programOrigin).toEqual(origin);
+  expect(saved.programCapture.sequenceState.nextSlotIndex).toBe(1);
+  const captures = await page.evaluate(() => window.__completedCaptures);
+  expect(captures.length).toBeGreaterThan(0);
+  for (const workout of captures) expect(workout.exercises[0].sets).toEqual([row]);
+});
+
+test('mutation boundary stops retries from a stale account or replaced session', async ({ page }) => {
+  await seed(page, { kind: 'independent', empty: true });
+  const newer = await page.evaluate(() => {
+    const key = bigGainsAccounts.registry.loadActive().storageKey;
+    const value = JSON.parse(localStorage.getItem(key));
+    value.activeWorkout.exercises[0].sets[1].weight = 145;
+    localStorage.setItem(key, JSON.stringify(value));
+    return localStorage.getItem(key);
+  });
+  await measurementInput(page, 1).fill('210');
+  await clickCentered(page.locator('[data-retry-edit]'));
+  await expect(page.locator('#setSaveFeedback')).toContainText(/reopen/i);
+  expect(await page.evaluate(() => active.exercises[0].sets[1].weight)).toBe(100);
+  expect(await raw(page)).toBe(newer);
+  await page.evaluate(() => {
+    const button = document.querySelector('[data-retry-edit]');
+    const replacement = structuredClone(active);
+    replacement.exercises[0].sets[1].weight = 88;
+    state.activeWorkout = active = replacement;
+    button.click();
+    renderActive();
+  });
+  await expect(measurementInput(page, 1)).toHaveValue('88');
+  await expect(page.locator('[data-retry-edit]')).toHaveCount(0);
+  expect(await raw(page)).toBe(newer);
+});
+
+test('mutation boundary disables stale controls if a committed removal cannot render', async ({ page }) => {
+  await seed(page);
+  const result = await page.evaluate(() => {
+    const box = document.getElementById('activeExercises'), enqueue = window.queueMicrotask;
+    Object.defineProperty(box, 'innerHTML', { configurable: true, set() { throw new Error('synthetic display'); } });
+    window.queueMicrotask = () => { throw new Error('synthetic capture'); };
+    try { return workoutSessionController.removeSet(0, 1, { confirmed: true }); }
+    finally { delete box.innerHTML; window.queueMicrotask = enqueue; }
+  });
+  expect(result.removed).toBe(true);
+  await expect(page.locator('#setSaveFeedback')).toContainText(/saved.*reopen/i);
+  await expect(page.locator('[data-remove-set][data-ei="0"][data-si="1"]')).toBeDisabled();
+  const ids = ['active-warmup-1','active-working-2','active-working-3'];
+  expect(JSON.parse(await raw(page)).activeWorkout.exercises[0].sets.map(row => row.id)).toEqual(ids);
+  await page.reload();
+  await page.waitForFunction(() => BigGainsBootGate.canRender());
+  expect(await page.evaluate(() => active.exercises[0].sets.map(row => row.id))).toEqual(ids);
+});
+
+test('mutation boundary restores units, notes, cue and rest preference without losing unrelated changes', async ({ page }) => {
+  await seed(page, { empty: true });
+  const before = await raw(page);
+  await failProfileWrite(page);
+  await clickCentered(page.locator('[data-exercise-unit="kg"][data-ei="0"]'));
+  await expect(page.locator('[data-exercise-unit="lb"][data-ei="0"]')).toHaveAttribute('aria-pressed', 'true');
+  await clickCentered(page.locator('[data-note-block="0"] summary'));
+  const rest = page.locator('[data-rest-seconds="0"]');
+  const seconds = await rest.inputValue();
+  await rest.selectOption('60');
+  await expect(rest).toHaveValue(seconds);
+  await page.locator('[data-session-note="0"]').fill('private draft');
+  await page.locator('[data-saved-cue="0"]').fill('new setup');
+  expect(await raw(page)).toBe(before);
+  await expect(page.locator('[data-edit-draft]')).toHaveCount(2);
+  await page.evaluate(() => window.__restoreProfile());
+  await clickCentered(page.locator('[data-edit-draft="note"] [data-restore-edit]'));
+  await clickCentered(page.locator('[data-edit-draft="cue"] [data-retry-edit]'));
+  const saved = JSON.parse(await raw(page));
+  const exercise = saved.activeWorkout.exercises[0];
+  expect(exercise.note).toBe(JSON.parse(before).activeWorkout.exercises[0].note);
+  expect(saved.exercisePreferences[exercise.id]).toEqual({ cue: 'new setup' });
+  expect(exercise.displayUnitOverride).toBeUndefined();
+});
