@@ -1,5 +1,8 @@
 node_modules/
 playwright-report/
+qualification-data/
+native-process-observation/
+proof/
 playwright-report-webkit/
 test-results-webkit/
 test-results/

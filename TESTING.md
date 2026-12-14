@@ -7,7 +7,7 @@ Playwright retains commit metadata but disables automatic PR diff metadata, whos
 
 The Playwright harness serves the static PWA from `index.html` without rewriting it, so production scripts execute in their declared order.
 
-The current baseline is 468 passing Chromium tests across 58 files with no expected failures. See [ARCHITECTURE.md](ARCHITECTURE.md) for the runtime boundaries these tests protect and [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) for the required release verification.
+The [qualification plan](docs/QUALIFICATION.md) inventories 789 Chromium tests across 88 files at the v124 baseline. Every additional case must run. See [ARCHITECTURE.md](ARCHITECTURE.md) and [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) for runtime and release requirements.
 
 Program portability cutover has a separate 42-case Node suite in `tests/program-domain-cutover.test.mjs`. It covers capability-off isolation, meaningful and exact-empty revision-1 publication, remote-absence TOCTOU, durable lost-ACK retry, identical-device convergence, sequence-only conflict classification, explicit remote-empty conflict, deterministic decision snapshots, real cloud/device choices, stale choice/write rejection, exact component revision increments, immutable/lineage/sequence refusal, active/rest/queue guards, History and `programOrigin` preservation, local PE trace retention, unrelated queue preservation, managed/independent profile isolation, and malformed graph rejection. The 43-case recovery suite additionally proves that canonical aggregate/component fingerprints converge when a device retains immutable members in a different array order and that a stored device with no local Program can safely adopt a complete validated remote graph. The runtime rollout suite adds exact versioned capability checks, accepted-transition preservation, provable activation/successor/completion derivation, unprovable-transition refusal, runtime asset/config attachment, and ordinary-UI diagnostic hiding. The existing envelope (46), transport, recovery, and browser suites remain required alongside it.
 
@@ -45,7 +45,7 @@ npm test
 npx playwright test --workers=1
 ```
 
-Both modes must pass all 443 browser tests with no expected failures. In command-limited environments, use deterministic shards that together cover the complete collection for both normal and `--workers=1` runs.
+Both modes must pass the complete current inventory with zero expected failures. The normal command runs the four download-bearing files in their own single-worker process and the remainder at normal parallelism. The serial command exercises all files in one continuous collection. Preserve the original logs, HTML report and traces from each command separately.
 
 V69 coverage in `tests/timer-reliability-visibility.spec.js` and `tests/workout-mode.spec.js` verifies that an inactive rest has no visible timer, Skip hides immediately, READY hides after its existing three-second feedback window, and the next qualifying set starts a fresh visible countdown. It also freezes the visually hidden but accessible sound-toggle status, the bottom Add Exercise action's existing Library/session-controller flow, and its separate 44px-or-larger mobile touch target. Existing timer characterization, workout/session ownership, mobile presentation, retrospective, profile isolation, local-first cloud failure, and offline suites remain the compatibility contract.
 

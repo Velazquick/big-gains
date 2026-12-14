@@ -1,3 +1,4 @@
+import { downloadFile } from './helpers/download.js';
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { blankState, activeWorkout, completedWorkout } from './fixtures/local-storage.js';
@@ -147,9 +148,8 @@ for (const corrupt of ['null', '{"version":99,"profileId":"jorge","workouts":[],
     })).toBe('local-state-unreadable');
     await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
     expect(await raw(page)).toBe(corrupt);
-    const downloadPromise = page.waitForEvent('download');
-    await page.locator('#downloadRecoveryData').click();
-    expect(await readFile(await (await downloadPromise).path(), 'utf8')).toBe(corrupt);
+    const { path } = await downloadFile(page, '#downloadRecoveryData');
+    expect(await test.step('Download recovery · read file', () => readFile(path, 'utf8'))).toBe(corrupt);
   });
 }
 

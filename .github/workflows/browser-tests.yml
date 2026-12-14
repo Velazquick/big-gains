@@ -14,16 +14,13 @@ on:
 permissions:
   contents: read
 
+env:
+  QUALIFICATION_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+
 jobs:
-  webkit:
-    # Linux libsoup emitted internal WebKit errors during genuine offline
-    # fallback. Keep identical assertions on Apple's networking backend; the
-    # protected playwright job cannot succeed unless this job succeeds.
-    # macos-15 ARM64 failed runner acquisition in PR run 40367649229.
-    # Keep Apple's networking backend and every protected assertion on a
-    # supported Intel pool; this addresses capacity, not the worker-ready defect.
-    runs-on: macos-15-intel
-    timeout-minutes: 25
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -34,51 +31,19 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Check current release references before browser validation
-        run: npm run check:release && npm run test:release
-      - run: npx playwright install --with-deps webkit
-      - name: Capture native process inventory before WebKit
-        run: |
-          mkdir -p native-process-observation
-          node --version > native-process-observation/node-version.txt
-          ps -Ao pid,ppid,stat,comm > native-process-observation/before.txt
-      - name: Verify mobile update, custom-domain, Auth and recovery in WebKit
-        env:
-          BIG_GAINS_WEBKIT_QA: 'true'
-          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report-webkit
-          BIG_GAINS_NATIVE_WORKER_STAGE_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.native_worker_stage_diagnostics && 'true' || 'false' }}
-        run: npx playwright test --project=webkit --output=test-results-webkit tests/ci-readiness.spec.js tests/workout-integrity.spec.js tests/reliability-import.spec.js tests/reliability-finish.spec.js tests/train-premium-pass02.spec.js tests/operator.spec.js tests/operator-diagnostics.spec.js tests/swap-reorder-ux.spec.js tests/body-map-swap.spec.js tests/custom-domain-transition.spec.js tests/ios-home-screen-auth.spec.js tests/fresh-device-recovery.spec.js tests/pwa-update.spec.js tests/utility-recovery.spec.js tests/cross-device-remote-fast-forward.spec.js tests/phase4h-managed-profile-access.spec.js tests/retrospective-workout.spec.js tests/startup-interactivity.spec.js tests/history-v2-workout-management.spec.js tests/goals-v1-1.spec.js tests/workout-receipt.spec.js
-      - name: Repeat WebKit update-to-offline and failed-install transitions
-        env:
-          BIG_GAINS_WEBKIT_QA: 'true'
-          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report-pwa-repeat
-        run: |
-          npx playwright test --project=webkit --output=test-results-pwa-repeat tests/pwa-update.spec.js --grep 'real waiting worker: idle approval|new shell with older worker' --repeat-each=10
-      - name: Capture native process inventory after WebKit
-        if: always()
-        run: ps -Ao pid,ppid,stat,comm > native-process-observation/after.txt
+      - run: npm run check:release && npm run check:exercise-catalog
+      - run: node scripts/qualification/run.mjs node contracts
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: playwright-report-webkit
-          path: |
-            playwright-report-webkit/
-            playwright-report-pwa-repeat/
-            native-process-observation/
-          if-no-files-found: ignore
-          retention-days: 7
+          name: qualification-${{ github.run_attempt }}-contracts
+          path: qualification-data/
+          if-no-files-found: error
+          retention-days: 14
 
-  playwright:
-    needs: webkit
-    # A skipped required check can be accepted by branch protection. Report an
-    # explicit failure if the prerequisite fails, rather than skipping this job.
-    if: ${{ always() }}
+  database:
     runs-on: ubuntu-latest
-    # Measured qualification: dependency downloads consumed 10m33s, then the
-    # unchanged 778-case single-worker collection reached its job deadline.
-    # Budget setup plus the full collection; individual assertions/timeouts and
-    # zero retries remain unchanged.
-    timeout-minutes: 45
+    timeout-minutes: 20
     services:
       appearance-postgres:
         image: postgres:17
@@ -91,55 +56,174 @@ jobs:
           --health-cmd pg_isready --health-interval 5s
           --health-timeout 5s --health-retries 10
     steps:
-      - name: Require successful WebKit validation
-        env:
-          PWA_WEBKIT_RESULT: ${{ needs.webkit.result }}
-        run: test "$PWA_WEBKIT_RESULT" = success
-
-      - name: Check out repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Check current release references before database validation
-        run: npm run check:release && npm run test:release
-
-      - name: Rehearse appearance migration and stale-write guards on synthetic rows
-        env:
-          PGPASSWORD: synthetic-appearance-ci
-        run: psql -h localhost -U postgres -d appearance_test -f tests/appearance-contract.sql
-
-      - name: Prove Operator security and telemetry against disposable PostgreSQL
+      - run: npm ci
+      - run: npm run check:release && npm run test:release
+      - name: Synthetic appearance, security and telemetry contracts
         env:
           PGPASSWORD: synthetic-appearance-ci
           OPERATOR_TEST_PG_PORT: '5432'
-        run: node --test tests/operator-db.test.mjs tests/product-telemetry.test.mjs tests/conflict-resolution-retry.test.mjs tests/public-telemetry.test.mjs
-
-      - name: Install Chromium
-        run: npx playwright install --with-deps chromium
-
-      - name: Run browser tests
-        run: node --test tests/goals-progression.test.mjs && npm run test:ekf && npm run test:pwa-update && npm test
-
-      - name: Upload Playwright report
+        run: node scripts/qualification/run.mjs node postgres
+      - uses: actions/upload-artifact@v7
         if: always()
-        uses: actions/upload-artifact@v7
         with:
-          name: playwright-report
+          name: qualification-${{ github.run_attempt }}-database
+          path: qualification-data/
+          if-no-files-found: error
+          retention-days: 14
+
+  chromium:
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [chromium-a, chromium-b]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check:release && npm run test:release
+      - run: npx playwright install --with-deps chromium
+        timeout-minutes: 15
+      - run: node scripts/qualification/run.mjs browser ${{ matrix.lane }}
+        timeout-minutes: 24
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: qualification-${{ github.run_attempt }}-${{ matrix.lane }}
+          path: qualification-data/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        if: always()
+        timeout-minutes: 3
+        with:
+          name: diagnostics-${{ github.run_attempt }}-${{ matrix.lane }}
           path: |
             playwright-report/
-          if-no-files-found: ignore
+            test-results/
+          if-no-files-found: warn
           retention-days: 7
+
+  webkit:
+    # Keep the original single-worker prefix and Apple's networking backend.
+    # Budget the native collection, evidence checkpoint and new PWA process separately.
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check:release && npm run test:release
+      - run: npx playwright install --with-deps webkit
+        timeout-minutes: 6
+      - name: Capture native inventory before WebKit
+        id: ready
+        run: |
+          mkdir -p native-process-observation
+          node --version > native-process-observation/node-version.txt
+          ps -Ao pid,ppid,stat,rss,comm > native-process-observation/before.txt
+      - name: Ordered WebKit collection
+        timeout-minutes: 38
+        env:
+          BIG_GAINS_NATIVE_WORKER_STAGE_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.native_worker_stage_diagnostics && 'true' || 'false' }}
+        run: node scripts/qualification/run.mjs browser webkit
+      - uses: actions/upload-artifact@v7
+        if: always()
+        timeout-minutes: 3
+        with:
+          name: diagnostics-${{ github.run_attempt }}-webkit
+          path: |
+            playwright-report/webkit/
+            test-results/webkit/
+            native-process-observation/
+            qualification-data/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Repeat both PWA transitions in a new process
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 7
+        run: node scripts/qualification/run.mjs browser pwa-repeat
+      - name: Capture native inventory after WebKit
+        if: ${{ always() && steps.ready.outcome == 'success' }}
+        run: ps -Ao pid,ppid,stat,rss,comm > native-process-observation/after.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: qualification-${{ github.run_attempt }}-webkit
+          path: qualification-data/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        if: always()
+        timeout-minutes: 3
+        with:
+          name: diagnostics-${{ github.run_attempt }}-pwa-repeat
+          path: |
+            playwright-report/pwa-repeat/
+            test-results/pwa-repeat/
+            native-process-observation/
+          if-no-files-found: warn
+          retention-days: 7
+
+  astra:
+    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/qualification-stack-') }}
+    uses: ./.github/workflows/astra-focused.yml
+
+  train:
+    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/qualification-stack-') }}
+    uses: ./.github/workflows/train-acceptance.yml
+
+  journal:
+    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/qualification-stack-') }}
+    uses: ./.github/workflows/migration-journal.yml
+
+  # Keep the exact required context. A skipped matrix child, even inside a
+  # successful reusable workflow, cannot supply its own completed evidence.
+  playwright:
+    if: ${{ always() }}
+    needs: [contracts, database, chromium, webkit, astra, train, journal]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: qualification-${{ github.run_attempt }}-*
+          path: proof
+      - name: Require exact candidate and complete, passing results
+        env:
+          QUALIFICATION_JOBS: ${{ toJSON(needs) }}
+          QUALIFICATION_DIAGNOSTIC: ${{ github.event_name == 'workflow_dispatch' && inputs.native_worker_stage_diagnostics && 'true' || 'false' }}
+        run: node scripts/qualification/run.mjs gate
 
   deploy-pages:
     needs: playwright

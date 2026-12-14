@@ -1,9 +1,12 @@
 name: Migration journal resilience
 
-on: [pull_request, workflow_dispatch]
+on: [workflow_call, workflow_dispatch]
 
 permissions:
   contents: read
+
+env:
+  QUALIFICATION_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   journal:
@@ -40,12 +43,19 @@ jobs:
           OPERATOR_TEST_PG_PORT: '5432'
           MIGRATION_JOURNAL_POSTGREST: ${{ runner.temp }}/journal-postgrest/postgrest
           MIGRATION_JOURNAL_EVIDENCE_DIR: ${{ runner.temp }}/journal-evidence
-        run: npm run test:migration-journal
+        run: node scripts/qualification/run.mjs node journal
       - name: Verify existing database security and telemetry
         env:
           PGPASSWORD: synthetic-journal-ci
           OPERATOR_TEST_PG_PORT: '5432'
-        run: node --test tests/operator-db.test.mjs tests/product-telemetry.test.mjs tests/conflict-resolution-retry.test.mjs tests/public-telemetry.test.mjs
+        run: node scripts/qualification/run.mjs node journal-postgres
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: qualification-${{ github.run_attempt }}-journal
+          path: qualification-data/
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@v7
         if: always()
         with:
