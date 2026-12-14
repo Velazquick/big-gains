@@ -99,6 +99,7 @@
     state = 'recovery';
     if (detail) detail.textContent = message;
     conceal(nextReason);
+    document.dispatchEvent(new CustomEvent('big-gains-boot-recovery'));
     return true;
   }
 
