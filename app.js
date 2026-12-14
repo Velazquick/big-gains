@@ -409,7 +409,18 @@ const workoutSessionController=BigGainsWorkoutSessionController.create({
   deactivateTimer:()=>timerController.deactivate(),
   clearWorkoutTicker:()=>clearInterval(workoutTicker),
   setPetState:setWorkoutPetState,
-  onRuntimeCleared:({hideActive})=>{window.bigGainsTrainPosition?.clear();if(hideActive)$('activePanel').classList.add('hidden');$('cancelWorkout').classList.add('hidden');$('cancelWorkout').textContent='Cancel';cancelArmedUntil=0;setRemovalArmed=null;clearTimeout(setRemovalTimer);},
+  onRuntimeCleared:({hideActive})=>{$('setSaveFeedback').textContent='';window.bigGainsTrainPosition?.clear();if(hideActive)$('activePanel').classList.add('hidden');$('cancelWorkout').classList.add('hidden');$('cancelWorkout').textContent='Cancel';cancelArmedUntil=0;setRemovalArmed=null;clearTimeout(setRemovalTimer);},
+  onSetFeedback:(message,{checkControls=false}={})=>{
+    $('setSaveFeedback').textContent=message;
+    if(checkControls){
+      // A failed redraw can leave an old "Log" button over a committed set.
+      for(const button of $('activeExercises').querySelectorAll('[data-complete-set]')){
+        const set=active?.exercises[button.dataset.ei]?.sets[button.dataset.si];
+        if(!set||button.getAttribute('aria-pressed')!==String(set.completed))button.disabled=true;
+      }
+    }
+    if(message)renderStaleRecovery();
+  },
   onPersistenceFailed:()=>{$('heroNote').textContent='This action was not saved. Your workout is still here. Check device storage and try again.';},
   renderActiveSession,
   renderLoadedSession:scroll=>{renderActive();renderLibrary();if(scroll)window.bigGainsTrainPosition?.requestRestore({fallback:true});},
@@ -421,7 +432,7 @@ const workoutSessionController=BigGainsWorkoutSessionController.create({
   startRestTimer:exerciseIndex=>timerController.start(exerciseIndex),
   scheduleAfterCompletion:callback=>requestAnimationFrame(callback),
   advanceProgramSequence:({activeWorkout,completedAt})=>activeWorkout?.programOrigin?BigGainsProgramOrigin.advanceCaptureForCompletion({capture:state.programCapture,programOrigin:activeWorkout.programOrigin,workoutId:activeWorkout.id,accountId:ACCOUNT.accountId,profileId:PROFILE.id,catalog:exerciseCatalog,completedAt}):null,
-  onCompletionAdvanced:({nextIndex})=>{const owner=active,ownerId=active?.id,next=active?.exercises?.[nextIndex];if(next)window.bigGainsTrainPosition?.capture(next.id,next.sets.find(set=>!set.completed)?.id||null);if(nextIndex>=0&&!matchMedia('(prefers-reduced-motion: reduce)').matches)requestAnimationFrame(()=>{if(active===owner&&active?.id===ownerId&&active?.exercises?.[nextIndex]===next)document.querySelectorAll('#activeExercises .active-exercise')[nextIndex]?.scrollIntoView({behavior:'smooth',block:'nearest'});});},
+  onCompletionAdvanced:({nextIndex},isCurrent)=>{const owner=active,ownerId=active?.id,next=active?.exercises?.[nextIndex];if(next)window.bigGainsTrainPosition?.capture(next.id,next.sets.find(set=>!set.completed)?.id||null);if(nextIndex>=0&&!matchMedia('(prefers-reduced-motion: reduce)').matches)requestAnimationFrame(()=>{if(isCurrent()&&active===owner&&active?.id===ownerId&&active?.exercises?.[nextIndex]===next)document.querySelectorAll('#activeExercises .active-exercise')[nextIndex]?.scrollIntoView({behavior:'smooth',block:'nearest'});});},
   onCompleted:({workout,newPRs})=>{if(staleSessionCondition({...workout,completedAt:null}))observeSupport({workout,action:'finish'});try{updateOnboarding('completed','first_success');}catch(error){console.warn('Workout saved; onboarding could not finish.',error);}$('heroNote').textContent=`Workout saved${newPRs?` · ${newPRs} new record${newPRs===1?'':'s'}`:''}.`;renderAll();renderCompletion(workout);},
   onDiscarded:()=>{if(staleClearedWorkout)observeSupport({workout:staleClearedWorkout,action:'discard'});staleClearedWorkout=null;renderHero();renderLibrary();$('workoutPanel').scrollIntoView({behavior:'smooth'});}
 });

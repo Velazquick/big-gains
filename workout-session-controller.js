@@ -135,11 +135,14 @@
     return true;
   }
 
+  function workingSetsComplete(exercise) {
+    const working = (exercise?.sets || []).filter(set => !set.warmup);
+    return working.length > 0 && working.every(set => set.completed);
+  }
+
   function advanceAfterCompletion(activeWorkout, exerciseIndex) {
     const exercise = activeWorkout?.exercises?.[exerciseIndex];
-    if (!exercise) return { advanced: false, nextIndex: -1 };
-    const working = (exercise.sets || []).filter(set => !set.warmup);
-    if (!working.length || !working.every(set => set.completed)) return { advanced: false, nextIndex: -1 };
+    if (!workingSetsComplete(exercise)) return { advanced: false, nextIndex: -1 };
     exercise.collapsed = true;
     activeWorkout.focusedExerciseId = null;
     const nextIndex = resolveActiveIndex(activeWorkout);
@@ -170,6 +173,7 @@
     setPetState = () => {},
     onRuntimeCleared = () => {},
     onPersistenceFailed = () => {},
+    onSetFeedback = () => {},
     renderActiveSession = () => {},
     renderLoadedSession = () => {},
     renderActiveMutation = () => {},
@@ -239,7 +243,10 @@
       return current.exercises.length - before;
     }
 
+    let completionGeneration = 0;
+
     function persistActiveMutation() {
+      completionGeneration++;
       persist();
       renderHero();
     }
@@ -248,6 +255,7 @@
       const current = getActiveWorkout();
       const exercise = current?.exercises?.[index];
       if (!exercise) return false;
+      completionGeneration++;
       current.focusedExerciseId = exercise.id;
       exercise.collapsed = false;
       return true;
@@ -511,35 +519,95 @@
       return true;
     }
 
+    function setFeedback(message, options) {
+      try { onSetFeedback(message, options); }
+      catch (error) { console.warn('Set feedback unavailable.', error); }
+    }
+
+    // The synchronous profile writer reads the live session. Keep a field-level
+    // undo log so a refusal cannot replace the workout or discard other edits.
+    function commitSetMutation(fields, change, failure, retry = 'Check device storage and try again.') {
+      const previous = fields.map(([target, key]) => ({ target, key, present: Object.hasOwn(target, key), value: target[key] }));
+      try {
+        // The profile writer enforces ownership and recovery. Local logging
+        // remains available without the optional backup client.
+        change();
+        if (persist()?.committed !== true) throw new Error('Set change was not committed.');
+      } catch (error) {
+        for (const { target, key, present, value } of previous) {
+          if (present) target[key] = value;
+          else delete target[key];
+        }
+        const protectedSave = String(error?.code).startsWith('local-');
+        setFeedback(failure + (protectedSave
+          ? ' Reopen your saved workout after recovery or close the other tab.'
+          : ' ' + retry));
+        return false;
+      }
+      return true;
+    }
+
+    function afterSetCommit(effect) {
+      try { effect(); }
+      catch (error) {
+        console.warn('Set saved; follow-up failed.', error);
+        setFeedback('Set change saved. Reopen the workout to refresh the display.', { checkControls: effect === renderActiveMutation });
+      }
+    }
+
     function toggleSetCompleted(exerciseIndex, setIndex) {
       const current = getActiveWorkout();
       const exercise = current?.exercises?.[exerciseIndex];
       const set = exercise?.sets?.[setIndex];
+      if (!set) return false;
       const measurement = resolveMeasurement(exercise);
       if (!isCompletableSet(exercise, set, measurement || resolveLoadMode(exercise))) return false;
-      focusExercise(exerciseIndex);
-      acknowledgeTimerReady();
+      const completing = !set.completed;
       const usesLoad = ['load_reps', 'assistance_reps', 'load_duration', 'load_distance'].includes(measurement?.trackingModel || 'load_reps');
-      if (!set.completed && !usesLoad && (set.weight === '' || set.weight == null)) set.weight = 0;
-      if (!set.completed && ['bodyweight_plus_external', 'assistance'].includes(measurement?.loadSemantics?.resistanceSemantics) && (set.weight === '' || set.weight == null)) set.weight = 0;
-      set.completed = !set.completed;
-      persistActiveMutation();
-      renderActiveMutation();
-      if (set.completed) {
-        startRestTimer(exerciseIndex);
-        const ownerId = current.id, exerciseId = exercise.id, setId = set.id;
-        scheduleAfterCompletion(() => {
-          const live = getActiveWorkout();
-          if (live !== current || live.id !== ownerId
-            || live.exercises?.[exerciseIndex] !== exercise || exercise.id !== exerciseId
-            || exercise.sets?.[setIndex] !== set || set.id !== setId || !set.completed) return;
-          const result = advanceAfterCompletion(live, exerciseIndex);
-          if (!result.advanced) return;
-          persistActiveMutation();
-          renderActiveMutation();
-          onCompletionAdvanced(result);
-        });
-      }
+      const normalizeBlank = !usesLoad || ['bodyweight_plus_external', 'assistance'].includes(measurement?.loadSemantics?.resistanceSemantics);
+      const generation = ++completionGeneration;
+      const committed = commitSetMutation([
+        [current, 'focusedExerciseId'], [exercise, 'collapsed'], [set, 'weight'], [set, 'completed']
+      ], () => {
+        current.focusedExerciseId = exercise.id;
+        exercise.collapsed = false;
+        if (completing && normalizeBlank && (set.weight === '' || set.weight == null)) set.weight = 0;
+        set.completed = completing;
+      }, completing ? 'Set not saved.' : 'Undo not saved. Set is still complete.');
+      if (!committed) return false;
+
+      setFeedback('');
+      afterSetCommit(acknowledgeTimerReady);
+      afterSetCommit(renderHero);
+      afterSetCommit(renderActiveMutation);
+      if (!completing) return true;
+
+      let restFailed = false;
+      afterSetCommit(() => {
+        restFailed = startRestTimer(exerciseIndex) === false;
+        if (restFailed) setFeedback('Set saved. New rest timer could not start. Time this rest manually.');
+      });
+      const ownerId = current.id, exerciseId = exercise.id, setId = set.id;
+      afterSetCommit(() => scheduleAfterCompletion(() => {
+        const live = getActiveWorkout();
+        if (generation !== completionGeneration || live !== current || live.id !== ownerId
+          || live.focusedExerciseId !== exerciseId || exercise.collapsed
+          || live.exercises?.[exerciseIndex] !== exercise || exercise.id !== exerciseId
+          || exercise.sets?.[setIndex] !== set || set.id !== setId || !set.completed) return;
+        completionGeneration++;
+        if (!workingSetsComplete(exercise)) return;
+        // Advancement owns only presentation state, never the accepted set or rest.
+        let result;
+        const fields = [[live, 'focusedExerciseId'], ...live.exercises.map(item => [item, 'collapsed'])];
+        if (!commitSetMutation(fields, () => { result = advanceAfterCompletion(live, exerciseIndex); },
+          restFailed ? 'Set saved. Time this rest manually. Exercise position not saved.' : 'Set saved. Exercise position not saved.',
+          'Open the next exercise manually.')) return;
+        const advancedGeneration = completionGeneration;
+        const isCurrent = () => completionGeneration === advancedGeneration && getActiveWorkout() === live;
+        afterSetCommit(renderHero);
+        afterSetCommit(renderActiveMutation);
+        afterSetCommit(() => onCompletionAdvanced(result, isCurrent));
+      }));
       return true;
     }
 

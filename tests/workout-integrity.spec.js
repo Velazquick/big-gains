@@ -1,18 +1,21 @@
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { blankState, activeWorkout, completedWorkout } from './fixtures/local-storage.js';
+import { clickCentered, waitForControlledAppShell } from './helpers/app.js';
+import { test as outageTest } from './helpers/network-outage.js';
+import { createProgramFixture } from './helpers/program.js';
+import { blankState, activeWorkout, completedWorkout, installLocalStorageFixture } from './fixtures/local-storage.js';
 
-async function seed(page, { corrupt = null, kind = 'managed-owner', version = 5 } = {}) {
+async function seed(page, { corrupt = null, kind = 'managed-owner', version = 5, empty = false, baseURL = test.info().project.use.baseURL } = {}) {
   const workout = activeWorkout({ startedAt: new Date().toISOString() });
-  workout.exercises[0].sets[1].completed = true;
-  const value = { ...blankState('jorge'), version, workouts: [completedWorkout()], activeWorkout: workout };
+  workout.exercises[0].sets[1].completed = !empty;
+  const value = { ...blankState('jorge'), version, workouts: empty ? [] : [completedWorkout()], activeWorkout: workout };
   // Include the existing display default so the compatibility assertion can
   // compare the entire History record without conflating UI normalization.
   if (version !== 5) {
     value.workouts.forEach(entry => entry.exercises.forEach(exercise => { exercise.collapsed = true; }));
     value.weights = [{ weight: 0, date: '2026-10-12T12:00:00.000Z' }];
   }
-  await page.context().route('**/*', route => new URL(route.request().url()).origin === new URL(test.info().project.use.baseURL).origin ? route.continue() : route.abort());
+  await page.context().route('**/*', route => new URL(route.request().url()).origin === new URL(baseURL).origin ? route.continue() : route.abort());
   await page.addInitScript(({ value, corrupt, kind }) => {
     if (localStorage.getItem('__integrity_seed')) return;
     let key = 'big-gains-v2';
@@ -327,4 +330,278 @@ test('failed backup import preserves live and durable training through backgroun
   await page.waitForFunction(() => BigGainsBootGate.canRender());
   expect(await page.evaluate(() => active.id)).toBe(beforeMemory.active.id);
   expect(await page.evaluate(() => state.workouts)).toEqual(beforeMemory.history);
+});
+
+const mark = (page, index) => page.locator('[data-complete-set][data-ei="0"][data-si="' + index + '"]');
+
+async function failProfileWrite(page, attempt = 0) {
+  await page.evaluate(attempt => {
+    const key = bigGainsAccounts.registry.loadActive().storageKey;
+    const original = Storage.prototype.setItem;
+    window.__profileAttempts = 0;
+    window.__restoreProfile = () => { Storage.prototype.setItem = original; };
+    Storage.prototype.setItem = function (name, value) {
+      if (name === key && (++window.__profileAttempts === attempt || !attempt)) {
+        throw new DOMException('Injected profile quota', 'QuotaExceededError');
+      }
+      return original.call(this, name, value);
+    };
+  }, attempt);
+}
+
+test('set transaction rejects hidden completion through clock, edit, pagehide and Finish', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 375, height: 812 });
+  await seed(page, { kind: 'independent', empty: true });
+  await clickCentered(page.locator('[data-exercise-unit="kg"][data-ei="0"]'));
+  const field = page.locator('input[data-field="weight"][data-ei="0"][data-si="1"]');
+  await field.fill('67.5');
+  await field.blur();
+  const before = await raw(page);
+  const memory = await page.evaluate(() => {
+    window.__owner = active;
+    window.__queueBefore = structuredClone(BigGainsCloudSync.queue.pending());
+    window.__captures = [];
+    for (const name of ['BigGainsCloudSync', 'BigGainsProgramPortability']) {
+      const port = window[name];
+      window[name] = { ...port, captureLocalSnapshot(...args) {
+        window.__captures.push({ name, completed: active?.exercises[0].sets[1].completed });
+        return port.captureLocalSnapshot(...args);
+      } };
+    }
+    return structuredClone(active);
+  });
+  await failProfileWrite(page);
+  const button = mark(page, 1);
+  await button.focus();
+  await button.press('Space');
+  const after = await page.evaluate(() => {
+    renderWorkoutClock();
+    return { active: structuredClone(active), same: active === window.__owner, deadline: state.restTimerEndsAt,
+      enabled: !document.querySelector('#finishWorkout').disabled, captures: window.__captures, attempts: window.__profileAttempts };
+  });
+  expect(after).toEqual({ active: memory, same: true, deadline: null, enabled: false, captures: [], attempts: 1 });
+  expect(await raw(page)).toBe(before);
+  expect(await page.evaluate(() => BigGainsCloudSync.queue.pending())).toEqual(await page.evaluate(() => window.__queueBefore));
+  await expect(button).toBeFocused();
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+  await expect(field).toHaveValue('67.5');
+  await expect(page.locator('#setSaveFeedback[role=alert]')).toContainText(/not saved.*try again/i);
+  await expect(page.locator('#setSaveFeedback')).toBeInViewport();
+  expect(await page.evaluate(() => {
+    window.__restoreProfile();
+    return workoutSessionController.complete();
+  })).toBe(false);
+  await expect(page.locator('#workoutCompletion')).toBeHidden();
+  await page.locator('input[data-field="reps"][data-ei="0"][data-si="2"]').fill('9');
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  expect(await page.evaluate(() => window.__captures.some(item => item.completed))).toBe(false);
+  const saved = JSON.parse(await raw(page));
+  expect(saved.activeWorkout.exercises[0].sets[1]).toEqual(memory.exercises[0].sets[1]);
+  expect(saved.workouts).toEqual([]);
+  expect(saved.prs).toEqual(JSON.parse(before).prs);
+  expect(errors).toEqual([]);
+});
+
+test('set transaction keeps accepted work through failed undo and failed heavier set, including the receipt', async ({ page }) => {
+  await seed(page, { kind: 'managed-member', empty: true });
+  await clickCentered(mark(page, 1));
+  await page.locator('input[data-field="weight"][data-ei="0"][data-si="2"]').fill('300');
+  const before = await raw(page);
+  const accepted = JSON.parse(before);
+  expect(accepted.restTimerEndsAt).toBeGreaterThan(0);
+  await failProfileWrite(page);
+  await clickCentered(mark(page, 1));
+  await expect(mark(page, 1)).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#setSaveFeedback')).toContainText(/still complete/i);
+  await clickCentered(mark(page, 2));
+  expect(await raw(page)).toBe(before);
+  expect(await page.evaluate(() => {
+    renderWorkoutClock();
+    return [active.exercises[0].sets.map(set => set.completed), state.restTimerEndsAt, workoutTimerController.getStatus().tickerActive];
+  })).toEqual([[false, true, false, false], accepted.restTimerEndsAt, true]);
+  await page.evaluate(() => window.__restoreProfile());
+  await clickCentered(page.locator('#finishWorkout'));
+  await expect(page.locator('#workoutCompletion')).toBeVisible();
+  const finished = JSON.parse(await raw(page));
+  expect(finished.workouts).toHaveLength(1);
+  expect(finished.workouts[0].exercises[0].sets).toEqual([accepted.activeWorkout.exercises[0].sets[1]]);
+  expect(finished.prs).toEqual(await page.evaluate(() => derivePersonalRecords().records));
+  await expect(page.locator('#completionWorkingSets')).toHaveText('1');
+  await expect(page.locator('.completion-set-value')).toHaveText(['100 lb × 8']);
+  await expect(page.locator('#workoutCompletion')).not.toContainText('300 lb');
+});
+
+outageTest('set transaction offline warm-up failure, reload, retry and successful undo', async ({ page, baseURL, setAppNetworkUnavailable }) => {
+  await seed(page, { empty: true, baseURL });
+  await waitForControlledAppShell(page);
+  await setAppNetworkUnavailable(true);
+  try {
+    const before = await raw(page);
+    await failProfileWrite(page);
+    await clickCentered(mark(page, 0));
+    await clickCentered(mark(page, 0));
+    expect(await raw(page)).toBe(before);
+    expect(await page.evaluate(() => [active.exercises[0].sets[0].completed, state.restTimerEndsAt, window.__profileAttempts])).toEqual([false, null, 2]);
+    await page.evaluate(() => { window.__restoreProfile(); window.dispatchEvent(new Event('pagehide')); });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(mark(page, 0)).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('#finishWorkout')).toBeDisabled();
+    await clickCentered(mark(page, 0));
+    const saved = JSON.parse(await raw(page));
+    expect(saved.activeWorkout.exercises[0].sets.map(set => set.completed)).toEqual([true, false, false, false]);
+    expect(saved.restTimerEndsAt).toBeGreaterThan(0);
+    await expect(page.locator('#setSaveFeedback')).toBeEmpty();
+    await clickCentered(mark(page, 0));
+    const undone = JSON.parse(await raw(page));
+    expect(undone.activeWorkout.exercises[0].sets[0].completed).toBe(false);
+    expect(undone.restTimerEndsAt).toBe(saved.restTimerEndsAt);
+  } finally {
+    await setAppNetworkUnavailable(false);
+  }
+});
+
+test('set transaction cannot overwrite newer profile bytes or bypass sticky protection', async ({ page }) => {
+  await seed(page, { empty: true });
+  const newer = await page.evaluate(() => {
+    const key = bigGainsAccounts.registry.loadActive().storageKey;
+    const value = JSON.parse(localStorage.getItem(key));
+    value.activeWorkout.id = 'replacement';
+    localStorage.setItem(key, JSON.stringify(value));
+    return localStorage.getItem(key);
+  });
+  await clickCentered(mark(page, 1));
+  expect(await page.evaluate(() => [active.exercises[0].sets[1].completed, statePersistenceApi.status().writable,
+    workoutSessionController.toggleSetCompleted(0, 1), workoutSessionController.complete()])).toEqual([false, false, false, false]);
+  expect(await raw(page)).toBe(newer);
+  await expect(page.locator('#setSaveFeedback')).toContainText(/reopen/i);
+});
+
+test('set transaction survives rejected rest write and backup capture without replaying a set', async ({ page }) => {
+  await seed(page, { empty: true });
+  await page.evaluate(() => {
+    window.__backup = [];
+    window.BigGainsCloudSync = { ...BigGainsCloudSync, captureLocalSnapshot() {
+      window.__backup.push(active?.exercises[0].sets[1].completed);
+      return Promise.reject(new Error('synthetic backup'));
+    } };
+  });
+  await failProfileWrite(page, 2);
+  await clickCentered(mark(page, 1));
+  const saved = JSON.parse(await raw(page));
+  expect(saved.activeWorkout.exercises[0].sets[1].completed).toBe(true);
+  expect(saved.restTimerEndsAt).toBeNull();
+  expect(await page.evaluate(() => [active.exercises[0].sets[1].completed, state.restTimerEndsAt,
+    workoutTimerController.getStatus().tickerActive, window.__profileAttempts, window.__backup])).toEqual([true, null, false, 2, [true]]);
+  await expect(mark(page, 1)).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#setSaveFeedback')).toContainText(/set saved.*rest/i);
+  await page.evaluate(() => window.__restoreProfile());
+  await page.reload();
+  await expect(mark(page, 1)).toHaveAttribute('aria-pressed', 'true');
+  expect(JSON.parse(await raw(page)).restTimerEndsAt).toBeNull();
+});
+
+test('set transaction advances a Program exactly once after a retry, never on rejection', async ({ page }) => {
+  await installLocalStorageFixture(page, 'blankJorge');
+  await open(page);
+  await createProgramFixture(page);
+  const origin = await page.evaluate(() => {
+    const session = BigGainsProgramSetup.startNextProgramSession();
+    workoutSessionController.updateSet(0, 1, 'weight', 200);
+    workoutSessionController.updateSet(0, 1, 'reps', 5);
+    renderActive();
+    return session.programOrigin;
+  });
+  const before = await raw(page);
+  expect(JSON.parse(before).programCapture.sequenceState.nextSlotIndex).toBe(0);
+  await failProfileWrite(page);
+  await clickCentered(mark(page, 1));
+  const rejected = await page.evaluate(() => {
+    window.__restoreProfile();
+    return { result: workoutSessionController.complete(), origin: active?.programOrigin,
+      sequence: state.programCapture.sequenceState, history: state.workouts };
+  });
+  expect(rejected).toEqual({ result: false, origin, sequence: JSON.parse(before).programCapture.sequenceState, history: [] });
+  expect(await raw(page)).toBe(before);
+  await clickCentered(mark(page, 1));
+  await expect(mark(page, 1)).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#setSaveFeedback')).toBeEmpty();
+  expect(JSON.parse(await raw(page)).programCapture.sequenceState.nextSlotIndex).toBe(0);
+  await clickCentered(page.locator('#finishWorkout'));
+  await expect(page.locator('#completionWorkingSets')).toHaveText('1');
+  expect(await page.evaluate(() => workoutSessionController.complete())).toBe(false);
+  const saved = JSON.parse(await raw(page));
+  expect(saved.programCapture.sequenceState.nextSlotIndex).toBe(1);
+  expect(saved.workouts).toHaveLength(1);
+  expect(saved.workouts[0].id).toBe(JSON.parse(before).activeWorkout.id);
+  expect(saved.workouts[0].programOrigin).toEqual(origin);
+});
+
+test('set transaction rejects retired writer and delayed advancement after pagehide', async ({ page }) => {
+  await seed(page, { empty: true });
+  const outcome = await page.evaluate(() => {
+    const schedule = window.requestAnimationFrame, callbacks = [];
+    window.requestAnimationFrame = callback => callbacks.push(callback);
+    try {
+      active.exercises[0].sets.length = 2;
+      const accepted = workoutSessionController.toggleSetCompleted(0, 1);
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      const before = localStorage.getItem(ACCOUNT.storageKey);
+      callbacks.slice().forEach(callback => callback());
+      const undo = workoutSessionController.toggleSetCompleted(0, 1);
+      return { accepted, undo, writer: bigGainsStatePersistence.writerStatus(),
+        same: localStorage.getItem(ACCOUNT.storageKey) === before, completed: active.exercises[0].sets[1].completed,
+        collapsed: active.exercises[0].collapsed, finish: workoutSessionController.complete() };
+    } finally { window.requestAnimationFrame = schedule; }
+  });
+  expect(outcome).toEqual({ accepted: true, undo: false, writer: 'retired', same: true, completed: true, collapsed: false, finish: false });
+});
+
+test('set transaction keeps a confirmed set through a broken renderer and backup setup', async ({ page }) => {
+  await seed(page, { empty: true });
+  const result = await page.evaluate(() => {
+    const box = document.getElementById('activeExercises'), enqueue = window.queueMicrotask;
+    Object.defineProperty(box, 'innerHTML', { configurable: true, set() { throw new Error('synthetic renderer'); } });
+    window.queueMicrotask = () => { throw new Error('synthetic backup setup'); };
+    try {
+      const accepted = workoutSessionController.toggleSetCompleted(0, 1);
+      return { accepted, id: active.id, completed: active.exercises[0].sets[1].completed, deadline: state.restTimerEndsAt };
+    } finally {
+      delete box.innerHTML;
+      window.queueMicrotask = enqueue;
+    }
+  });
+  expect(result).toMatchObject({ accepted: true, completed: true, id: 'active-push-1' });
+  expect(result.deadline).toBeGreaterThan(0);
+  await expect(page.locator('#setSaveFeedback')).toContainText(/saved.*reopen/i);
+  await expect(mark(page, 1)).toBeDisabled();
+  await page.reload();
+  await expect(mark(page, 1)).toHaveAttribute('aria-pressed', 'true');
+  const saved = JSON.parse(await raw(page));
+  expect(saved.restTimerEndsAt).toBe(result.deadline);
+  expect(saved.activeWorkout.id).toBe(result.id);
+  expect(saved.activeWorkout.exercises[0].sets.map(set => set.completed)).toEqual([false, true, false, false]);
+});
+
+test('set transaction respects managed recovery protection without depending on backup availability', async ({ page }) => {
+  await seed(page, { kind: 'managed-member', empty: true });
+  const before = await raw(page);
+  const result = await page.evaluate(() => {
+    const recovery = window.BigGainsManagedProfileRecovery;
+    window.BigGainsManagedProfileRecovery = { ...recovery, suppressingLocalSave: () => true };
+    try {
+      const accepted = workoutSessionController.toggleSetCompleted(0, 1);
+      return { accepted, completed: active.exercises[0].sets[1].completed, deadline: state.restTimerEndsAt };
+    } finally { window.BigGainsManagedProfileRecovery = recovery; }
+  });
+  expect(result).toEqual({ accepted: false, completed: false, deadline: null });
+  expect(await raw(page)).toBe(before);
+  await expect(page.locator('#setSaveFeedback')).toContainText(/recovery/i);
+  await page.evaluate(() => { window.BigGainsCloudSync = null; });
+  await clickCentered(mark(page, 1));
+  const saved = JSON.parse(await raw(page));
+  expect(saved.activeWorkout.exercises[0].sets[1].completed).toBe(true);
+  expect(saved.restTimerEndsAt).toBeGreaterThan(0);
 });
