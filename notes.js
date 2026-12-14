@@ -1,15 +1,12 @@
 (() => {
   const REST_OPTIONS = [60, 90, 120, 150, 180, 240, 300];
 
-  const preferenceFor = (state, id, { create = true } = {}) => {
-    if (create) state.exercisePreferences[id] = state.exercisePreferences[id] || {};
-    return state.exercisePreferences[id] || {};
-  };
+  const preferenceFor = (state, id) => state.exercisePreferences[id] || {};
 
   const restLabel = seconds => seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
   function noteControls({ exercise, index, state, defaultRest, escapeHtml }) {
-    const pref = preferenceFor(state, exercise.id, { create: false });
+    const pref = preferenceFor(state, exercise.id);
     const restSeconds = Number(exercise.restSeconds || pref.restSeconds || defaultRest);
     return `<details class="exercise-notes" data-note-block="${index}">
       <summary>Notes & rest <span>${restLabel(restSeconds)}</span></summary>
@@ -51,33 +48,24 @@
     });
   }
 
-  function saveCue({ activeWorkout, state, index, value, saveState }) {
-    const exercise = activeWorkout?.exercises?.[index];
-    if (!exercise) return;
-    preferenceFor(state, exercise.id).cue = value.trim();
-    saveState();
+  function saveCue({ index, value, updateExercise }) {
+    return updateExercise(index, 'cue', value.trim());
   }
 
-  function saveSessionNote({ activeWorkout, index, value, autosave }) {
-    const exercise = activeWorkout?.exercises?.[index];
-    if (!exercise) return;
-    exercise.note = value;
-    autosave();
+  function saveSessionNote({ index, value, updateExercise }) {
+    return updateExercise(index, 'note', value);
   }
 
-  function saveRest({ activeWorkout, state, index, value, defaultRest, saveState, summary }) {
-    const exercise = activeWorkout?.exercises?.[index];
-    if (!exercise) return;
+  function saveRest({ index, value, defaultRest, updateExercise, summary }) {
     const seconds = Math.max(30, Number(value) || defaultRest);
-    exercise.restSeconds = seconds;
-    preferenceFor(state, exercise.id).restSeconds = seconds;
-    saveState();
-    if (summary) summary.textContent = restLabel(seconds);
+    const saved = updateExercise(index, 'restSeconds', seconds);
+    if (saved && summary) summary.textContent = restLabel(seconds);
+    return saved;
   }
 
   function resolveRestDuration({ activeWorkout, state, exerciseIndex, defaultRest, overrideSeconds }) {
     const exercise = activeWorkout?.exercises?.[exerciseIndex];
-    const pref = exercise ? preferenceFor(state, exercise.id, { create: false }) : {};
+    const pref = exercise ? preferenceFor(state, exercise.id) : {};
     return Number(overrideSeconds || exercise?.restSeconds || pref.restSeconds || defaultRest);
   }
 
