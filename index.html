@@ -36,6 +36,7 @@
   </script>
 </head>
 <body class="session-selector-ready">
+  <div id="workoutStartError" role="alert" hidden><span></span><button type="button" class="ghost compact">Dismiss</button></div>
   <section id="bootShell" role="status" aria-live="polite" aria-label="Big Gains is starting">
     <div class="boot-shell-card">
       <span class="boot-shell-mark">BIG GAINS</span>
@@ -213,6 +214,7 @@
             <div><span class="label">Active workout</span><h2 id="activeWorkoutTitle">Push</h2><p class="active-workout-meta" id="activeWorkoutMeta">Workout in progress</p></div>
             <div class="active-heading-actions"><div class="workout-duration"><span>Duration</span><div class="workout-clock" id="workoutClock">00:00</div></div><button id="cancelWorkout" class="ghost compact hidden" type="button">Cancel</button></div>
             <p id="setSaveFeedback" role="alert" aria-atomic="true"></p>
+            <button id="findUnsavedEdit" class="ghost compact" type="button" hidden>Review unsaved edits</button>
           </div>
           <section class="workout-session-summary" id="workoutSummary" aria-label="Workout progress">
             <div><strong data-workout-exercises>0/0</strong><span>Exercises</span></div>
