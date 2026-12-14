@@ -203,6 +203,14 @@
       try { scope.BigGainsTelemetry?.emit(name, { surface: 'train', training_mode: trainingMode }); } catch {}
     }
 
+    // prepareExercise may issue guidance before the profile write. retainDecision
+    // replaces these two fields, so restoring references also restores the prior trace.
+    function decisionFields() {
+      const goals = getState().goals?.strengthGoals;
+      return Array.isArray(goals) ? goals.filter(goal => goal && typeof goal === 'object')
+        .flatMap(goal => [[goal, 'progressionState'], [goal, 'updatedAt']]) : [];
+    }
+
     function makeExercise(definition, prescription = null, context = {}) {
       const exercise = buildExercise({
         definition,
@@ -252,7 +260,7 @@
     function commitMutation(fields, change, failure, retry = 'Check device storage and try again.', { collections = [], rollback } = {}) {
       const previous = fields.map(([target, key]) => ({ target, key, present: Object.hasOwn(target, key), value: target[key] }));
       const contents = collections.map(array => [array, array.slice()]);
-      function restore() {
+      function restore(error) {
         for (const [array, members] of contents) {
           array.length = 0;
           for (const member of members) array.push(member);
@@ -261,13 +269,13 @@
           if (present) target[key] = value;
           else delete target[key];
         }
-        rollback?.();
+        rollback?.(error);
       }
       try {
         if (change() === false) { restore(); return false; }
         if (persist()?.committed !== true) throw new Error('Workout change was not committed.');
       } catch (error) {
-        restore();
+        restore(error);
         const protectedSave = String(error?.code).startsWith('local-');
         setFeedback(failure + (protectedSave
           ? ' Reopen your saved workout after recovery or close the other tab.'
@@ -310,7 +318,7 @@
     function beginCommitted(day, origin, populate, scroll) {
       const previousDay = getSelectedDay();
       completionGeneration++;
-      const success = commitMutation([], () => {
+      const success = commitMutation(decisionFields(), () => {
         const session = begin(day, origin);
         populate(session);
       }, 'Workout not saved.', undefined, {
@@ -387,20 +395,20 @@
     function replace(day = getSelectedDay(), { loadRoutine: shouldLoad = true, scroll = true } = {}) {
       if (!getActiveWorkout()) return start(day, { loadRoutine: shouldLoad, scroll });
       if (unresolvedEdits()) return false;
-      const previous = getActiveWorkout(), previousDay = getSelectedDay(), state = getState(), previousDeadline = state.restTimerEndsAt;
+      const previous = getActiveWorkout(), previousDay = getSelectedDay(), state = getState();
       let replacement;
-      try {
+      const saved = commitMutation([[state, 'restTimerEndsAt'], ...decisionFields()], () => {
         replacement = begin(day);
         if (shouldLoad) appendRoutine(day);
         state.restTimerEndsAt = null;
-        if (persist()?.committed !== true) throw new Error('Replacement was not committed.');
-      } catch (error) {
-        setActiveWorkout(previous);
-        setSelectedDay(previousDay);
-        state.restTimerEndsAt = previousDeadline;
-        onPersistenceFailed(error);
-        return false;
-      }
+      }, 'Replacement workout not saved.', undefined, {
+        rollback(error) {
+          setActiveWorkout(previous);
+          setSelectedDay(previousDay);
+          onPersistenceFailed(error);
+        }
+      });
+      if (!saved) return false;
       clearCommittedRuntime(false);
       afterCommit(renderHero);
       afterCommit(() => renderActiveSession(scroll), true);
@@ -411,7 +419,7 @@
       const current = getActiveWorkout();
       if (!current) return start(day, { loadRoutine: true, scroll });
       const saved = mutateActive(() => { appendRoutine(day); }, {
-        collections: [current.exercises], effects: [() => renderLoadedSession(scroll)]
+        fields: decisionFields(), collections: [current.exercises], effects: [() => renderLoadedSession(scroll)]
       });
       return saved ? current : null;
     }
@@ -420,7 +428,7 @@
       if (session !== getActiveWorkout() || !session || !Array.isArray(session.exercises)
         || session.exercises.length || !routineEngine.hasRoutine(session.type)) return false;
       return mutateActive(() => appendRoutine(session.type) > 0, {
-        collections: [session.exercises], effects: [() => renderLoadedSession(scroll)]
+        fields: decisionFields(), collections: [session.exercises], effects: [() => renderLoadedSession(scroll)]
       });
     }
 
@@ -431,7 +439,7 @@
       const append = session => session.exercises.push(makeExercise(definition, null, { source: 'current_workout', day: session.type }));
       if (!current) return beginCommitted(getSelectedDay(), null, append, scroll);
       return mutateActive(() => append(current), {
-        collections: [current.exercises], effects: [() => renderLoadedSession(scroll)]
+        fields: decisionFields(), collections: [current.exercises], effects: [() => renderLoadedSession(scroll)]
       }) ? current : null;
     }
 

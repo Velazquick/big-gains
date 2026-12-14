@@ -252,3 +252,37 @@ test('a pending editor refuses Finish and destructive changes but preserves inde
   assert.equal(f.snapshots.length, 1);
   assert.equal(f.first.completed, true);
 });
+
+test('failed materialization restores the exact prior goal decision, timestamp and session before later saves', () => {
+  for (const action of ['start', 'startProgram', 'replace', 'addExercise', 'repairEmpty', 'loadRoutine']) {
+    const prior = { current: { decisionId: 'previous' }, trace: [] };
+    const goal = { progressionState: prior, updatedAt: 'original' };
+    const f = fixture({ prepareExercise({ exercise }) {
+      goal.progressionState = { current: { decisionId: 'uncommitted' } };
+      goal.updatedAt = 'changed';
+      return exercise;
+    } });
+    f.state.goals = { strengthGoals: [goal] };
+    if (action.startsWith('start')) f.state.activeWorkout = null;
+    if (action === 'repairEmpty') f.session.exercises.length = 0;
+    const before = structuredClone(f.state), owner = f.state.activeWorkout;
+    const args = action === 'startProgram' ? [{ routineVersion: { source: { routineType: 'Pull' },
+      exercises: [{ exerciseId: 'extra' }] }, programOrigin: { slotIndex: 1 } }] :
+      action === 'repairEmpty' ? [] : [action === 'addExercise' ? 'extra' : 'Pull'];
+    let attempted;
+    f.io.write = () => {
+      attempted = goal.progressionState.current.decisionId;
+      return { committed: false };
+    };
+    assert.ok(!f.controller[action](...args), action);
+    assert.equal(attempted, 'uncommitted', action);
+    assert.equal(f.state.activeWorkout, owner);
+    assert.equal(f.state.goals.strengthGoals[0], goal);
+    assert.equal(goal.progressionState, prior, action);
+    assert.deepEqual(f.state, before);
+    f.io.write = accepted;
+    if (owner) f.controller.discard();
+    else f.controller.start('Push', { loadRoutine: false });
+    assert.deepEqual(f.snapshots[0].goals, before.goals);
+  }
+});
