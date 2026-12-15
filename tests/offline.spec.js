@@ -2,10 +2,10 @@ import { expect, test } from '@playwright/test';
 import { installLocalStorageFixture } from './fixtures/local-storage.js';
 import { openApp } from './helpers/app.js';
 
-const CURRENT_RELEASE = 'v124-workout-receipt';
+const CURRENT_RELEASE = 'v125-integrity-foundation';
 const CURRENT_CONFIG_VERSION = 'config-925e766c1b907250';
 const CURRENT_CACHE = `big-gains-shell-${CURRENT_RELEASE}-${CURRENT_CONFIG_VERSION}`;
-const PREVIOUS_CACHE = 'big-gains-shell-v123-reliability-completion-config-dfadb48839db90f2';
+const PREVIOUS_CACHE = 'big-gains-shell-v124-workout-receipt-config-dfadb48839db90f2';
 const PREVIOUS_CONFIG_CACHE = `big-gains-shell-${CURRENT_RELEASE}-config-0000000000000000`;
 
 async function waitForServiceWorker(page) {
@@ -151,7 +151,17 @@ test('precache and runtime writes settle before success and propagate write fail
       cacheStorage: {
         delete: async () => true,
         keys: async () => [],
-        open: async () => ({ match: async () => null, put })
+        open: async () => {
+          const committed = new Set();
+          return {
+            async addAll(requests) {
+              await Promise.all(requests.map(request => put(request, new Response('ok'))));
+              requests.forEach(request => committed.add(request.url));
+            },
+            match: async request => committed.has(request.url) ? new Response('ok') : null,
+            put
+          };
+        }
       },
       fetcher: async () => new Response('ok'),
       baseUrl: 'https://example.test/service-worker.js',

@@ -6,7 +6,7 @@ import { installLocalStorageFixture } from './fixtures/local-storage.js';
 import { createSyncSafetyFixture } from './helpers/sync-safety.mjs';
 import { clickCentered, waitForAppRuntime } from './helpers/app.js';
 
-const RELEASE = 'v124-workout-receipt';
+const RELEASE = 'v125-integrity-foundation';
 const V103 = 'v103-rc-hardening-pass-1';
 function aggregatePwaFailures(errors, label) {
   // Playwright serializes message/stack/cause, not AggregateError.errors.
@@ -16,7 +16,8 @@ function aggregatePwaFailures(errors, label) {
 test.setTimeout(60000);
 // Exact v103 core from e728f76; shell reduced to its load-only registration and
 // marker. This models real worker lifecycle, not every historical v103 UI asset.
-async function harness(browser, { legacy = false, pathPrefix = '' } = {}) {
+async function harness(browser, { legacy = false, pathPrefix = '', firstInstall = null } = {}) {
+  let refuse = firstInstall;
   let version = legacy ? V103 : RELEASE, down = false, redirect = null, failWorker = false;
   const root = new URL('../', import.meta.url);
   const server = createServer(async (req, res) => {
@@ -28,6 +29,13 @@ async function harness(browser, { legacy = false, pathPrefix = '' } = {}) {
       res.end('<title>Uncontrolled activation observer</title>'); return;
     }
     const path = pathname.slice(pathPrefix.length + 1) || 'index.html';
+    if (refuse && path === 'auth-setup.html') {
+      const hold = refuse;
+      refuse = null;
+      await hold();
+      res.writeHead(503, { 'Cache-Control': 'no-store' }).end();
+      return;
+    }
     if (failWorker && path === 'service-worker.js') { res.writeHead(503).end(); return; }
     const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
     try {
@@ -50,12 +58,13 @@ async function harness(browser, { legacy = false, pathPrefix = '' } = {}) {
   const context = await browser.newContext({ serviceWorkers: 'allow', viewport: { width: 390, height: 844 } });
   const page = await context.newPage();
   await installLocalStorageFixture(page, 'blankJorge');
-  await page.goto(origin);
-  await controlled(page);
-  if (!legacy) await waitForAppRuntime(page);
-  // A controller can arrive while startup's explicit update check is still in
-  // flight. Finish that baseline check before mutating the synthetic deployment.
-  if (!legacy) await page.evaluate(() => bigGainsPwaUpdate.check(true));
+  if (!firstInstall) {
+    await page.goto(origin);
+    await controlled(page);
+    if (!legacy) await waitForAppRuntime(page);
+    // Finish the baseline check before mutating the synthetic deployment.
+    if (!legacy) await page.evaluate(() => bigGainsPwaUpdate.check(true));
+  }
   return { page, context, origin, deploy: value => { version = value; }, offline: value => { down = value; },
     redirect: value => { redirect = value; }, failWorker: value => { failWorker = value; },
     close: async () => {
@@ -68,6 +77,59 @@ async function harness(browser, { legacy = false, pathPrefix = '' } = {}) {
       if (errors.length > 1) throw aggregatePwaFailures(errors, 'Context and owned server cleanup failed');
     } };
 }
+
+// Hold one required response until the real installing worker is observable.
+// The recovery navigation is independent of the original managed-member test.
+test('a rejected precache leaves no partial shell and the next document installs offline', async ({ browser }) => {
+  let release;
+  const refusal = new Promise(resolve => { release = resolve; });
+  let faults = 0;
+  const h = await harness(browser, { firstInstall: async () => {
+    faults++;
+    await refusal;
+  } });
+  try {
+    const { page } = h;
+    await page.goto(h.origin);
+    await waitForAppRuntime(page);
+    await expect.poll(() => faults, { message: 'first required asset request', timeout: 15000 }).toBe(1);
+    await page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.getRegistration();
+      const worker = registration.installing;
+      if (worker?.state !== 'installing') throw new Error('Missing held install');
+      window.firstInstaller = worker;
+    });
+    release();
+    await expect.poll(() => page.evaluate(() => window.firstInstaller.state), {
+      message: 'failed install must become redundant', timeout: 15000
+    }).toBe('redundant');
+    const inventory = () => page.evaluate(async () => {
+      const { cacheName, coreAssets } = BIG_GAINS_ASSET_MANIFEST;
+      const hits = await Promise.all(coreAssets.map(async path =>
+        (await caches.match(new URL(path, location.href).href, { cacheName }))?.ok === true));
+      return { controlled: !!navigator.serviceWorker.controller, total: hits.length, hits: hits.filter(Boolean).length };
+    });
+    const failed = await inventory();
+    expect.soft(failed.controlled).toBe(false);
+    expect.soft(failed.hits).toBe(0);
+    await page.goto(h.origin + '/index.html');
+    await waitForAppRuntime(page);
+    await controlled(page);
+    const recovered = await inventory();
+    expect(recovered.total).toBeGreaterThan(0);
+    expect.soft(recovered).toEqual({ controlled: true, total: failed.total, hits: failed.total });
+    expect(faults).toBe(1);
+    h.offline(true);
+    await page.reload();
+    await waitForAppRuntime(page);
+    await expect(page.locator('#quickStartSession')).toBeVisible();
+    expect(await inventory()).toEqual({ controlled: true, total: failed.total, hits: failed.total });
+  } finally {
+    release();
+    await h.close();
+  }
+});
+
 async function controlled(page) {
   await page.evaluate(async () => {
     await navigator.serviceWorker.ready;

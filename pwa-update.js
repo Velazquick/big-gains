@@ -71,7 +71,7 @@
   }
 
   function create({ container, register, getSafety, reload, publish = () => {}, diagnose = () => {}, ask = message,
-    release, deployment = release, now = () => Date.now() }) {
+    release, deployment = release, now = () => Date.now(), canRegister = () => true }) {
     let registration = null;
     let checking = null;
     let lastCheck = -Infinity;
@@ -113,6 +113,9 @@
       worker.addEventListener('statechange', () => { if (['installed', 'activated', 'redundant'].includes(worker.state)) void inspect(); });
     }
     async function check(force = false) {
+      // Focus, pageshow, online and explicit checks share the startup guard.
+      // A deferred check must not consume the throttle or start a promise.
+      if (!registration && !container.controller && !canRegister()) return;
       if (force) dismissed = null;
       if (checking) return checking;
       if (!force && now() - lastCheck < 15000) { emit(); return; }
@@ -179,7 +182,13 @@
   if (!scope.navigator?.serviceWorker || !scope.document) return;
   const el = id => document.getElementById(id);
   const setText = (id, value) => { const node = el(id); if (node && node.textContent !== value) node.textContent = value; };
+  // Binding an account and restoring it can each replace the document.
+  // Let the first verified or recovery document own a fresh registration.
+  // A controlled client continues checking for updates immediately.
+  const canRegister = () => scope.BigGainsBootGate?.status().state !== 'unresolved'
+    || scope.BigGainsRuntimeGate?.status().state === 'recovery';
   const runtime = create({
+    canRegister,
     container: navigator.serviceWorker,
     register: () => navigator.serviceWorker.register('./service-worker.js', { updateViaCache: 'none', scope: './' }),
     release: scope.BIG_GAINS_ASSET_MANIFEST.release,
@@ -219,5 +228,12 @@
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void runtime.check(); });
   setInterval(() => { if (document.visibilityState === 'visible') runtime.refresh(); }, 1000);
   // The asset loader can finish after window.load; never depend on that event.
-  void runtime.check(true);
+  const decisions = ['big-gains-boot-authorized', 'big-gains-boot-recovery', 'big-gains-runtime-state-changed'];
+  function start() {
+    if (!navigator.serviceWorker.controller && !canRegister()) return;
+    for (const name of decisions) document.removeEventListener(name, start);
+    void runtime.check(true);
+  }
+  for (const name of decisions) document.addEventListener(name, start);
+  start();
 })(typeof window === 'object' ? window : globalThis);

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { downloadFile } from './helpers/download.js';
 import {
   blankState,
   completedWorkout,
@@ -140,11 +141,8 @@ test('exports the existing backup format and restores it without schema changes'
   await page.locator('.bottom-nav [data-view="more"]').click();
   await page.locator('#openSettings').click();
 
-  const downloadPromise = page.waitForEvent('download');
-  await page.locator('#exportData').click();
-  const download = await downloadPromise;
-  const downloadPath = await download.path();
-  const exported = JSON.parse(await readFile(downloadPath, 'utf8'));
+  const { download, path: downloadPath } = await downloadFile(page, '#exportData');
+  const exported = JSON.parse(await test.step('Download backup · read file', () => readFile(downloadPath, 'utf8')));
 
   expect(download.suggestedFilename()).toMatch(/^big-gains-backup-\d{4}-\d{2}-\d{2}\.json$/);
   expect(exported).toMatchObject({

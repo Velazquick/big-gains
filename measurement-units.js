@@ -88,6 +88,76 @@
     return Object.freeze({ ok: true, value: canonical });
   }
 
+  // New bodyweight values cross a numeric(10,3) boundary. Choose the canonical
+  // value once, before creating its content-based identity. Never re-quantize
+  // stored readings or the more precise exercise measurements.
+  function readingPounds(value, state) {
+    const parsed = parseInput(value, state);
+    if (!parsed.ok) return null;
+    const pounds = round(parsed.value, 3);
+    return pounds > 0 && pounds < 10_000_000 ? pounds : null;
+  }
+
+  // Bind an intent to the exact profile, collection, unit and (for an edit)
+  // original reading. A stale form cannot operate on the next row at its index.
+  function createReadingEditor({ getState, canWrite, persist, now = () => new Date().toISOString() }) {
+    function begin(entry = null) {
+      const owner = getState(), rows = owner.weights, unit = unitFor(owner);
+      const original = entry?.weight, date = entry?.date;
+      let retired = false, busy = false, attemptedAt;
+      const current = () => !retired && !busy && owner === getState()
+        && rows === owner.weights && unit === unitFor(owner)
+        && (!entry || (rows.includes(entry) && entry.weight === original && entry.date === date));
+      function commit(action, raw) {
+        if (!current() || !canWrite()) return 'stale';
+        const index = entry ? rows.indexOf(entry) : -1;
+        let apply, undo;
+        if (action === 'unit' && !entry && UNITS.has(raw)) {
+          if (unit === raw) return 'unchanged';
+          const had = Object.hasOwn(owner, 'unitPreferences'), previous = owner.unitPreferences;
+          apply = () => { owner.unitPreferences = preference({ weightUnit: raw }); };
+          undo = () => { if (had) owner.unitPreferences = previous; else delete owner.unitPreferences; };
+        } else if (action === 'delete' && entry) {
+          apply = () => rows.splice(index, 1);
+          undo = () => rows.splice(index, 0, entry);
+        } else if (action === 'save') {
+          const pounds = readingPounds(raw, owner);
+          if (pounds === null) return 'invalid';
+          if (entry) {
+            // A formatting round trip is not an edit, even for legacy precision.
+            if (Number(raw) === inputValue(original, owner) || pounds === original) return 'unchanged';
+            apply = () => { entry.weight = pounds; };
+            undo = () => { entry.weight = original; };
+          } else {
+            attemptedAt ??= now();
+            const reading = { weight: pounds, date: attemptedAt };
+            apply = () => rows.unshift(reading);
+            undo = () => {
+              const inserted = rows.indexOf(reading);
+              if (inserted !== -1) rows.splice(inserted, 1);
+            };
+          }
+        } else return 'invalid';
+        busy = true;
+        let staged = false;
+        try {
+          apply();
+          staged = true;
+          if (persist()?.committed !== true) throw new Error('Missing profile receipt');
+        } catch (error) {
+          if (staged) undo();
+          return String(error?.code).startsWith('local-') ? 'stale' : 'failed';
+        } finally {
+          busy = false;
+        }
+        retired = true;
+        return 'saved';
+      }
+      return Object.freeze({ unit, current, commit, cancel() { retired = true; } });
+    }
+    return Object.freeze({ begin });
+  }
+
   Object.defineProperty(scope, 'BigGainsUnits', {
     configurable: false,
     enumerable: true,
@@ -104,7 +174,9 @@
       formatWorkload,
       inputValue,
       inputStep,
-      parseInput
+      parseInput,
+      readingPounds,
+      createReadingEditor
     }),
     writable: false
   });

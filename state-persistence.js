@@ -192,21 +192,31 @@
       };
     }
 
-    function normalizeSet(value) {
+    function activeNumber(value) {
+      if (value === '') return '';
+      if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
+      return Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : null;
+    }
+
+    function normalizeSet(value, preserveMeasurements) {
       if (!isRecord(value)) return null;
       return {
         ...value,
         id: typeof value.id === 'string' && value.id ? value.id : createId(),
-        weight: value.weight === '' ? '' : safeNumber(value.weight),
-        reps: value.reps === '' ? '' : safeNumber(value.reps),
-        ...(Object.hasOwn(value, 'distance') ? { distance: value.distance === '' ? '' : safeNumber(value.distance) } : {}),
-        ...(Object.hasOwn(value, 'duration') ? { duration: value.duration === '' ? '' : safeNumber(value.duration) } : {}),
+        // Completed records keep their entered values and any missing fields when re-saved.
+        ...(!preserveMeasurements ? {
+          // A missing load is distinct from both a deliberately cleared active
+          // input and a recorded zero. Do not turn malformed data into either.
+          ...Object.fromEntries(['weight', 'reps', 'distance', 'duration', 'durationSeconds']
+            .filter(name => Object.hasOwn(value, name))
+            .map(name => [name, activeNumber(value[name])]))
+        } : {}),
         warmup: value.warmup === true,
         completed: value.completed === true
       };
     }
 
-    function normalizeExercise(value) {
+    function normalizeExercise(value, preserveMeasurements = false) {
       if (!isRecord(value) || typeof value.name !== 'string' || !value.name.trim()) return null;
       return {
         ...value,
@@ -214,7 +224,7 @@
         name: value.name,
         muscle: typeof value.muscle === 'string' ? value.muscle : '',
         equipment: typeof value.equipment === 'string' ? value.equipment : '',
-        sets: Array.isArray(value.sets) ? value.sets.map(normalizeSet).filter(Boolean) : [],
+        sets: Array.isArray(value.sets) ? value.sets.map(set => normalizeSet(set, preserveMeasurements)).filter(Boolean) : [],
         collapsed: typeof value.collapsed === 'boolean' ? value.collapsed : true
       };
     }
@@ -225,11 +235,9 @@
         ...value,
         id: typeof value.id === 'string' && value.id ? value.id : createId(),
         type: value.type,
-        startedAt: validDate(value.startedAt) ? value.startedAt : value.completedAt,
         completedAt: value.completedAt,
-        durationSeconds: safeNumber(value.durationSeconds),
         prs: safeNumber(value.prs),
-        exercises: Array.isArray(value.exercises) ? value.exercises.map(normalizeExercise).filter(Boolean) : []
+        exercises: Array.isArray(value.exercises) ? value.exercises.map(exercise => normalizeExercise(exercise, true)).filter(Boolean) : []
       };
       if (value.entryMethod === 'retrospective') workout.entryMethod = 'retrospective';
       else delete workout.entryMethod;
@@ -252,7 +260,7 @@
         id: typeof value.id === 'string' && value.id ? value.id : createId(),
         type: value.type,
         startedAt: value.startedAt,
-        exercises: Array.isArray(value.exercises) ? value.exercises.map(normalizeExercise).filter(Boolean) : []
+        exercises: Array.isArray(value.exercises) ? value.exercises.map(exercise => normalizeExercise(exercise)).filter(Boolean) : []
       };
       const programOrigin = normalizeProgramOrigin(value.programOrigin);
       if (programOrigin) workout.programOrigin = programOrigin;

@@ -3,8 +3,8 @@
 // Original repository worker/core files and all test assertions remain unchanged.
 import { createHash } from 'node:crypto';
 
-export const WORKER_BASE_SHA256 = 'e94d3de8be48a97aeced001b82dff16ecb31a3f94aebe065b7e226cb03cf8fd9';
-const IMPORT_LINE = "importScripts('./asset-manifest.js?v=v124-workout-receipt-config-925e766c1b907250', './service-worker-core.js');";
+export const WORKER_BASE_SHA256 = '68c612cbabe8a1230b7be02dac96cfbd7dc48f873a9712e22791c010479379be';
+const IMPORT_LINE = "importScripts('./asset-manifest.js?v=v125-integrity-foundation-config-925e766c1b907250', './service-worker-core.js');";
 const HANDLE = '__BG_TEST_INSTALL_STAGE_20261023__';
 
 function workerStageBootstrap() {

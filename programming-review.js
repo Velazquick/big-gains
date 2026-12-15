@@ -27,6 +27,14 @@
       .sort((left, right) => Date.parse(right.issuedAt) - Date.parse(left.issuedAt) || left.decisionId.localeCompare(right.decisionId))[0] || null;
   }
 
+  // PE1-6.17: a retained decision cannot supply missing History evidence.
+  // Goals v1 requires positive entered load and whole positive reps for strength progression.
+  function measuredStrengthSet(set) {
+    const numeric = value => typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN;
+    const load = numeric(set.weight), reps = numeric(set.reps);
+    return Number.isFinite(load) && load > 0 && Number.isInteger(reps) && reps > 0;
+  }
+
   function evidenceCutoff({ goal, programVersion, workouts }) {
     const candidates = [goal?.updatedAt, programVersion?.createdAt, ...list(workouts).map(workout => workout?.completedAt)]
       .filter(validDate).map(value => new Date(value).toISOString()).sort();
@@ -87,8 +95,8 @@
     });
     const exposures = provenanced.map(({ workout, performed, origin }) => {
       const decision = decisionForExposure(decisions, workout.id);
-      const workingSets = list(performed.sets).filter(set => set.warmup !== true);
-      const completed = workingSets.length > 0 && workingSets.every(set => set.completed === true);
+      const workingSets = list(performed.sets).filter(set => set?.warmup !== true);
+      const completed = workingSets.length > 0 && workingSets.every(set => set?.completed === true);
       return {
         exposureId: workout.id,
         workoutId: workout.id,
@@ -96,7 +104,7 @@
         profileId: goal.profileId,
         exerciseId: goal.exerciseId,
         completedAt: workout.completedAt,
-        comparable: Boolean(completed && decision),
+        comparable: Boolean(completed && decision && workingSets.every(measuredStrengthSet)),
         exclusionReasonCode: completed ? 'GOALS_COMPARABILITY_UNPROVEN' : 'INCOMPLETE_WORKING_SETS',
         progressionReasonCode: decision?.reasonCode || null,
         programProvenance: originApi.toPerformanceProvenance(origin, completedCycles)

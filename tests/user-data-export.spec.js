@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { downloadFile } from './helpers/download.js';
 import { installLocalStorageFixture, STORAGE_KEYS } from './fixtures/local-storage.js';
 import { openApp } from './helpers/app.js';
 import { createProgramFixture } from './helpers/program.js';
@@ -68,7 +69,7 @@ test('empty current profile exports valid versioned files without mutating state
   expect(data).toMatchObject({
     format: 'big-gains.user-export.v1',
     version: 1,
-    metadata: { exportedAt: EXPORTED_AT, appVersion: 'v124-workout-receipt', displayName: 'Jorge' },
+    metadata: { exportedAt: EXPORTED_AT, appVersion: 'v125-integrity-foundation', displayName: 'Jorge' },
     workouts: [],
     bodyweight: [],
     routines: [],
@@ -301,17 +302,13 @@ test('fallback sheet downloads each file and leaves storage, cloud, and technica
   await page.locator('#exportMyData').click();
   await expect(page.locator('#userDataExportDialog')).toBeVisible();
 
-  const csvEvent = page.waitForEvent('download');
-  await page.locator('#downloadCompletedSets').click();
-  const csvDownload = await csvEvent;
+  const { download: csvDownload, path: csvPath } = await downloadFile(page, '#downloadCompletedSets');
   expect(csvDownload.suggestedFilename()).toMatch(/^big-gains-jorge-\d{4}-\d{2}-\d{2}-completed-sets\.csv$/);
-  const csv = await readFile(await csvDownload.path(), 'utf8');
+  const csv = await test.step('Download CSV · read file', () => readFile(csvPath, 'utf8'));
   expect(csv).toContain('Seated Machine Chest Press');
 
-  const jsonEvent = page.waitForEvent('download');
-  await page.locator('#downloadPersonalData').click();
-  const jsonDownload = await jsonEvent;
-  const exported = JSON.parse(await readFile(await jsonDownload.path(), 'utf8'));
+  const { path: jsonPath } = await downloadFile(page, '#downloadPersonalData');
+  const exported = JSON.parse(await test.step('Download JSON · read file', () => readFile(jsonPath, 'utf8')));
   expect(exported.format).toBe('big-gains.user-export.v1');
 
   const after = await page.evaluate(() => ({
@@ -363,10 +360,8 @@ test('export remains available offline from the precached local app', async ({ p
   await page.locator('#openSettings').click();
   await page.locator('#exportMyData').click();
   await expect(page.locator('#userDataExportDialog')).toBeVisible();
-  const downloadEvent = page.waitForEvent('download');
-  await page.locator('#downloadCompletedSets').click();
-  const download = await downloadEvent;
-  expect(await readFile(await download.path(), 'utf8')).toContain('Seated Machine Chest Press');
+  const { path } = await downloadFile(page, '#downloadCompletedSets');
+  expect(await test.step('Download CSV · read file', () => readFile(path, 'utf8'))).toContain('Seated Machine Chest Press');
   await context.setOffline(false);
 });
 

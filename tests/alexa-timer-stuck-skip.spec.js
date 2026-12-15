@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { activeWorkout, blankState, installLocalStorageFixture, readStoredJson, STORAGE_KEYS } from './fixtures/local-storage.js';
-import { openApp } from './helpers/app.js';
+import { openApp, reloadApp } from './helpers/app.js';
 
 const SZW_CLIENT_ID = 'independent-09034233fa064233b85018aec182764d';
 const SZW_STORAGE_KEY = 'big-gains-cloud-94a00000-0000-0000-0000-000000000001-94b00000-0000-0000-0000-000000000001-v1';
@@ -107,17 +107,55 @@ test('Alexa live deadline reconciles after background and foreground', async ({ 
   const deadline = (await timerSnapshot(page)).deadline;
 
   await setVisibility(page, 'hidden');
-  await page.evaluate(() => {
+  const [live, afterGap] = await page.evaluate(() => {
     window.setInterval = window.__alexaNativeSetInterval;
-  });
-  await setVisibility(page, 'visible');
 
-  const resumed = await timerSnapshot(page);
-  expect(resumed.deadline).toBe(deadline);
-  expect(resumed.lifecycle).toBe('running');
-  expect(resumed.tickerActive).toBe(true);
-  expect(resumed.skipDisabled).toBe(false);
-  expect(resumed.remaining).toBeLessThanOrEqual(Math.ceil((deadline - Date.now()) / 1000));
+    // The status holds the last rendered sample. Bracket the real visibility
+    // handler in the browser so transport time cannot cross a second boundary.
+    function foreground() {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+      const before = Date.now();
+      document.dispatchEvent(new Event('visibilitychange'));
+      const after = Date.now();
+      const status = workoutTimerController.getStatus();
+      return {
+        before, after,
+        deadline: status.deadline,
+        remaining: status.remainingSeconds,
+        lifecycle: status.lifecycle,
+        tickerActive: status.tickerActive,
+        skipDisabled: document.getElementById('timerSkip').disabled,
+        display: document.getElementById('timerDisplay').textContent
+      };
+    }
+
+    const live = foreground();
+    // No interval can run in this task. Simulate twelve lost seconds so a
+    // missing foreground reconciliation cannot pass with a cached sample.
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    const nativeNow = Date.now;
+    const resumeAt = nativeNow() + 12_000;
+    try {
+      Date.now = () => resumeAt;
+      return [live, foreground()];
+    } finally {
+      Date.now = nativeNow;
+    }
+  });
+
+  for (const resumed of [live, afterGap]) {
+    expect(resumed.deadline).toBe(deadline);
+    expect(resumed.lifecycle).toBe('running');
+    expect(resumed.tickerActive).toBe(true);
+    expect(resumed.skipDisabled).toBe(false);
+    expect(resumed.remaining).toBeLessThanOrEqual(Math.ceil((deadline - resumed.before) / 1000));
+    expect(resumed.remaining).toBeGreaterThanOrEqual(Math.ceil((deadline - resumed.after) / 1000));
+    const time = [Math.floor(resumed.remaining / 60), resumed.remaining % 60];
+    expect(resumed.display).toBe(time.map(part => String(part).padStart(2, '0')).join(':'));
+  }
+  expect(afterGap.remaining).toBeLessThan(live.remaining);
+  expect((await readStoredJson(page, STORAGE_KEYS.alexa)).restTimerEndsAt).toBe(deadline);
 });
 
 test('Alexa expired-in-background deadline completes once on foreground', async ({ page }) => {
@@ -146,7 +184,7 @@ test('Alexa reload with a future deadline resumes from persisted absolute time',
     saveState();
     return state.restTimerEndsAt;
   });
-  await page.reload();
+  await reloadApp(page, { profileId: 'alexa' });
   await expect(page.locator('#sessionTypeSelector')).toBeAttached();
 
   const resumed = await timerSnapshot(page);
@@ -158,10 +196,29 @@ test('Alexa reload with a future deadline resumes from persisted absolute time',
 
 test('Alexa reload with an expired deadline resolves to ready without a frozen display', async ({ page }) => {
   await installAlexaActiveWorkout(page, { restTimerEndsAt: Date.now() - 1000 });
+  // Capture the actual READY transition in the page. Startup checks and trace
+  // transport can outlast its three-second lifetime. Leave the reset running.
+  await page.addInitScript(() => {
+    const watch = new MutationObserver(() => {
+      const card = document.getElementById('timerCard');
+      if (card?.dataset.timerState !== 'ready') return;
+      const status = workoutTimerController.getStatus();
+      window.__alexaExpiredAtBoot = {
+        deadline: status.deadline, lifecycle: status.lifecycle, tickerActive: status.tickerActive,
+        feedbackPending: status.feedbackPending, remaining: status.remainingSeconds,
+        skipDisabled: document.getElementById('timerSkip').disabled,
+        display: document.getElementById('timerDisplay').textContent
+      };
+      watch.disconnect();
+    });
+    watch.observe(document, { subtree: true, attributes: true, attributeFilter: ['data-timer-state'] });
+  });
   await openApp(page);
 
-  const resolved = await timerSnapshot(page);
+  const resolved = await page.evaluate(() => window.__alexaExpiredAtBoot);
   expect(resolved).toMatchObject({ deadline: null, lifecycle: 'ready', tickerActive: false, skipDisabled: true, display: '00:00' });
+  expect(resolved).toMatchObject({ remaining: 0, feedbackPending: true });
+  expect(await timerSnapshot(page)).toMatchObject({ deadline: null, tickerActive: false, skipDisabled: true });
   expect((await readStoredJson(page, STORAGE_KEYS.alexa)).restTimerEndsAt).toBeNull();
 });
 
@@ -177,19 +234,32 @@ test('a stale ticker from timer A cannot clear a newer timer B deadline', async 
       return 9000 + capturedTicks.length;
     };
 
-    state.restTimerEndsAt = Date.now() + 5;
-    workoutTimerController.reconcile();
-    const timerADeadline = state.restTimerEndsAt;
-    const timerATick = capturedTicks[0];
-    await new Promise(resolve => setTimeout(resolve, 15));
+    const nativeNow = Date.now;
+    const startA = nativeNow();
+    let timerADeadline, timerATick, timerBDeadline;
+    try {
+      // A must actually have a ticker before it expires. Hold the clock
+      // only for setup, then keep the real wait and timer B on wall time.
+      Date.now = () => startA;
+      state.restTimerEndsAt = Date.now() + 5;
+      workoutTimerController.reconcile();
+      Date.now = nativeNow;
+      timerADeadline = state.restTimerEndsAt;
+      timerATick = capturedTicks[0];
+      await new Promise(resolve => setTimeout(resolve, 15));
 
-    state.restTimerEndsAt = Date.now() + 90_000;
-    workoutTimerController.reconcile();
-    const timerBDeadline = state.restTimerEndsAt;
-    window.setInterval = nativeSetInterval;
+      state.restTimerEndsAt = Date.now() + 90_000;
+      workoutTimerController.reconcile();
+      timerBDeadline = state.restTimerEndsAt;
+    } finally {
+      Date.now = nativeNow;
+      window.setInterval = nativeSetInterval;
+    }
 
-    timerATick();
+    const staleResult = timerATick();
     return {
+      startA,
+      staleResult,
       timerADeadline,
       timerBDeadline,
       persistedDeadline: state.restTimerEndsAt,
@@ -199,11 +269,61 @@ test('a stale ticker from timer A cannot clear a newer timer B deadline', async 
     };
   });
 
+  expect(snapshot.timerADeadline).toBe(snapshot.startA + 5);
+  expect(snapshot.staleResult).toBe(false);
   expect(snapshot.timerBDeadline).toBeGreaterThan(snapshot.timerADeadline);
   expect(snapshot.persistedDeadline).toBe(snapshot.timerBDeadline);
   expect(snapshot.lifecycle).toBe('running');
   expect(snapshot.skipDisabled).toBe(false);
   expect(snapshot.display).toMatch(/01:(29|30)/);
+});
+
+test('expiry during the first running render cannot arm a stale ticker', async ({ page }) => {
+  await installAlexaActiveWorkout(page);
+  await openApp(page);
+
+  const result = await page.evaluate(() => {
+    const nativeNow = Date.now;
+    const nativeSetInterval = window.setInterval;
+    const card = document.getElementById('timerCard');
+    let clock = nativeNow();
+    const deadline = clock + 5;
+    let intervals = 0;
+    const initial = card.dataset.timerState;
+    try {
+      // Both entry guards see a future deadline. Cross it during the
+      // running render, before the synchronous first tick.
+      Date.now = () => {
+        if (card.dataset.timerState === 'running') clock = deadline;
+        return clock;
+      };
+      window.setInterval = (callback, delay, ...args) => {
+        if (delay === 1000) intervals++;
+        return nativeSetInterval(callback, delay, ...args);
+      };
+      state.restTimerEndsAt = deadline;
+      workoutTimerController.reconcile();
+      const status = workoutTimerController.getStatus();
+      return {
+        initial, intervals, crossed: clock === deadline,
+        announced: status.lastAnnouncedCompletionKey === active.id + ':' + deadline,
+        deadline: state.restTimerEndsAt, ticker: status.tickerActive,
+        lifecycle: status.lifecycle, feedback: status.feedbackPending,
+        skipDisabled: document.getElementById('timerSkip').disabled,
+        display: document.getElementById('timerDisplay').textContent
+      };
+    } finally {
+      Date.now = nativeNow;
+      window.setInterval = nativeSetInterval;
+    }
+  });
+
+  expect(result.initial).not.toBe('running');
+  expect(result).toMatchObject({
+    crossed: true, announced: true, deadline: null, lifecycle: 'ready',
+    feedback: true, skipDisabled: true, display: '00:00', intervals: 0, ticker: false
+  });
+  expect((await readStoredJson(page, STORAGE_KEYS.alexa)).restTimerEndsAt).toBeNull();
 });
 
 test('timer A completion-feedback reset cannot clobber timer B', async ({ page }) => {
