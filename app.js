@@ -176,6 +176,7 @@ function commitState(value,workout,options={}){
 const timerController=BigGainsTimerController.create({
   getState:()=>state,
   getActiveWorkout:()=>active,
+  canUseTimer:()=>window.BigGainsBootGate.canRender()&&bigGainsStatePersistence.writerStatus()==='owned',
   persist:()=>saveState(),
   resolveRestDuration:options=>notesApi.resolveRestDuration(options),
   setPetState:setWorkoutPetState,
@@ -971,8 +972,6 @@ bind('addRoutineExercise','click',()=>{if(routineCompatExerciseId){const id=rout
 bind('saveRoutine','click',saveRoutine);bind('resetRoutine','click',resetRoutine);bind('cancelRoutineDialog','click',closeRoutineEditor);bind('closeRoutineDialog','click',closeRoutineEditor);bind('routineDialog','click',e=>{if(e.target===$('routineDialog'))closeRoutineEditor();});
 bind('weightForm','submit',e=>{e.preventDefault();const parsed=unitsApi.parseInput($('bodyweight').value,state);if(!parsed.ok)return;$('bodyweight').setCustomValidity('');state.weights.unshift({weight:parsed.value,date:new Date().toISOString()});$('bodyweight').value='';saveState();renderAll();});
 bind('weightUnitChoice','change',e=>{if(e.target.name!=='weightUnit')return;state.unitPreferences=unitsApi.preference({weightUnit:e.target.value});saveState();renderAll();});
-bind('settingsTimerSound','change',e=>{state.timerPreferences={...state.timerPreferences,sound:e.target.checked};saveState();timerController.renderPreferences();});
-bind('settingsTimerVibration','change',e=>{state.timerPreferences={...state.timerPreferences,vibration:e.target.checked};saveState();timerController.renderPreferences();});
 function prepareUserExport(){return userExportApi.prepare({state,profile:{id:PROFILE.id,displayName:ACCOUNT.displayName,presentation:window.BigGainsAppearance?.presentation()||PRESENTATION},catalog:exerciseCatalog,appVersion:window.BIG_GAINS_ASSET_MANIFEST?.release,workoutLabel:completionWorkoutLabel,exportedAt:new Date().toISOString()});}
 function openUserExportDialog(message=''){const dialog=$('userDataExportDialog');$('userDataExportStatus').textContent=message;dialog.showModal();requestAnimationFrame(()=>$('userDataExportTitle').focus({preventScroll:true}));}
 function closeUserExportDialog(){$('userDataExportDialog').close();preparedUserExport=null;}
@@ -1004,8 +1003,13 @@ bind('importData','change',async e=>{
     // Persist the candidate before changing any live state or timer ports.
     commitState(result.state,nextActive,{expectedRaw:ownerRaw});
     state=result.state;active=nextActive;
+    // Even a backup with the same workout ID and deadline owns a new runtime.
+    try{timerController.deactivate();}catch(error){console.warn('Backup restored. Timer cleanup failed.',error);}
     const today=todaysWorkout();selectedDay=(active&&active.type)||(today==='Rest'?PROFILE.capabilities.restFallbackWorkout:today);
-    try{renderAll();}catch(error){console.warn('Backup restored; presentation failed.',error);}
+    try{renderAll();}catch(error){
+      console.warn('Backup restored; presentation failed.',error);
+      try{timerController.reconcile();}catch(timerError){console.warn('Restored timer could not render.',timerError);}
+    }
     alert('Backup restored for '+ACCOUNT.displayName+'.');
   }catch{alert(validated?'Backup could not be saved. Your existing training is unchanged.':'That file is not a valid Big Gains backup.');}
   finally{e.target.value='';}

@@ -234,7 +234,11 @@
           <div class="train-exercise-toolbar" role="group" aria-label="Workout exercise actions"><span class="train-exercise-toolbar-label">Exercises</span><button id="reorderWorkout" class="ghost train-reorder-action" type="button" aria-label="Reorder exercises"><span aria-hidden="true">⠿</span> Reorder</button></div>
           <div id="activeExercises" class="active-exercises"></div>
           <section class="panel timer-card hidden" id="timerCard" data-timer-state="unavailable" aria-live="polite">
-            <div><span class="label">Rest timer</span><button id="timerAdjust" class="timer-duration" type="button" aria-expanded="false" aria-controls="timerPresets" aria-label="Adjust rest timer duration"><strong id="timerDisplay">2:30</strong><span>Adjust</span></button><p id="timerNext">Recover. Your next set is waiting.</p></div>
+            <div><span class="label">Rest timer</span><button id="timerAdjust" class="timer-duration" type="button" aria-expanded="false" aria-controls="timerPresets" aria-label="Adjust rest timer duration"><strong id="timerDisplay">2:30</strong><span>Adjust</span></button>
+              <p id="timerNext">Recover. Your next set is waiting.</p>
+              <p id="timerSaveError" role="alert" hidden></p>
+              <p id="timerPreferenceError" role="alert" hidden></p>
+            </div>
             <div class="timer-control-stack">
               <div class="timer-preferences" aria-label="Timer feedback">
                 <button id="timerSoundToggle" class="ghost compact" type="button" aria-label="Timer completion sound" aria-pressed="true">Sound on</button>
@@ -243,7 +247,10 @@
               </div>
               <div id="timerFeedbackStatus" class="timer-feedback-status" role="status" aria-live="polite"></div>
               <div id="timerPresets" class="timer-presets hidden" aria-label="Rest timer presets"><button type="button" data-timer-preset="30">0:30</button><button type="button" data-timer-preset="60">1:00</button><button type="button" data-timer-preset="90">1:30</button><button type="button" data-timer-preset="120">2:00</button><button type="button" data-timer-preset="180">3:00</button></div>
-              <div class="timer-actions"><button id="timerSkip" class="secondary compact" type="button" disabled>Skip</button></div>
+              <div class="timer-actions">
+                <button id="timerSkip" class="secondary compact" type="button" disabled>Skip</button>
+                <button id="timerRetry" class="secondary compact hidden" type="button" aria-describedby="timerSaveError">Retry save</button>
+              </div>
             </div>
           </section>
           <button id="browseWorkoutLibrary" class="secondary wide active-workout-add-exercise" type="button">Add Exercise</button>
@@ -336,6 +343,7 @@
               <label><span><strong>Completion sound</strong><small>Play a sound when rest ends.</small></span><input id="settingsTimerSound" type="checkbox"></label>
               <label><span><strong>Vibration</strong><small>Vibrate when supported by this device.</small></span><input id="settingsTimerVibration" type="checkbox"></label>
             </div>
+            <p id="settingsTimerError" role="alert" hidden></p>
           </section>
 
           <div id="cloudSettingsMount" aria-live="polite"></div>
