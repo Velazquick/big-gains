@@ -1,0 +1,70 @@
+name: One Windows ARM comparison
+on:
+  push:
+    branches: [codex/windows-reference-964d11f]
+permissions:
+  contents: read
+jobs:
+  paired-observation:
+    if: github.repository == 'Velazquick/big-gains' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: windows-11-arm
+    timeout-minutes: 105
+    env:
+      CI: 'true'
+      CANDIDATE: 964d11f0d7ae9f7bbba0ba3889a672f93f4c7708
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          path: diagnostic
+      - name: Separate unmodified candidate
+        shell: pwsh
+        run: |
+          if ((git -C diagnostic rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'wrong diagnostic' }
+          if ((git -C diagnostic rev-parse HEAD^) -ne $env:CANDIDATE) { throw 'wrong parent' }
+          git clone --no-hardlinks --no-checkout diagnostic candidate
+          if ($LASTEXITCODE) { throw 'clone failed' }
+          git -C candidate switch --detach $env:CANDIDATE
+          if ($LASTEXITCODE) { throw 'checkout failed' }
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.16.0
+          architecture: arm64
+          package-manager-cache: false
+      - name: Verify and collect
+        timeout-minutes: 12
+        shell: pwsh
+        working-directory: candidate
+        run: |
+          if ((node -p "process.arch") -ne 'arm64' -or (npm.cmd -v) -ne '11.13.0') { throw 'runtime mismatch' }
+          npm.cmd ci --no-audit --no-fund
+          if ($LASTEXITCODE) { throw 'npm ci failed' }
+          node node_modules/playwright/cli.js install chromium
+          if ($LASTEXITCODE) { throw 'browser install failed' }
+          npm.cmd run check:release
+          if ($LASTEXITCODE) { throw 'release check failed' }
+          npm.cmd run check:exercise-catalog
+          if ($LASTEXITCODE) { throw 'catalog check failed' }
+          node ../diagnostic/.github/win-compare/check.cjs
+          if ($LASTEXITCODE) { throw 'preflight failed' }
+      - name: One paired browser inventory
+        timeout-minutes: 88
+        shell: pwsh
+        working-directory: candidate
+        run: ../diagnostic/.github/win-compare/run.ps1
+      - name: Preserve first observations even on failure
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: win-964d11f-observations
+          path: |
+            candidate/qualification-data/
+            candidate/test-results/**/trace.zip
+            candidate/test-results/**/error-context.md
+            candidate/test-results/**/test-failed*.png
+          retention-days: 3
+          if-no-files-found: error
