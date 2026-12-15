@@ -34,6 +34,7 @@ function fixture() {
       play() { effect('audio'); this.playing(); return Promise.resolve(); }
     }
   };
+  f.audio = elements.timerCompletionAudio;
   f.timer = window.BigGainsTimerController.create({
     getState: () => f.state, getActiveWorkout: () => f.state.activeWorkout,
     persist() {
@@ -194,4 +195,47 @@ test('a display exception cannot strand a saved preset or undo expiry', () => {
   assert.equal(f.timer.getStatus().lifecycle, 'idle');
   assert.deepEqual(f.saved.map(s => s.restTimerEndsAt), [31000,null]);
   assert.deepEqual(f.effects, ['pet','vibration']);
+});
+
+test('a new accepted rest with a repeated wall-clock deadline owns one fresh completion', () => {
+  const f = fixture();
+  f.clock = deadline;
+  f.tick();
+  const key = f.timer.getStatus().lastAnnouncedCompletionKey;
+  f.clock -= 90000;
+  f.write = failures.refusal;
+  assert.equal(f.timer.start(0), false);
+  assert.equal(f.timer.getStatus().lastAnnouncedCompletionKey, key);
+  f.write = accept;
+  assert.equal(f.timer.start(0), 90);
+  assert.equal(f.timer.getStatus().deadline, deadline);
+  f.clock = deadline;
+  assert.equal(f.tick(), false);
+  f.ticks.at(-1)();
+  f.focus();
+  assert.equal(f.timer.getStatus().lifecycle, 'ready');
+  assert.deepEqual(f.effects, ['pet','vibration','pet','vibration']);
+  assert.deepEqual(f.saved.map(s => s.restTimerEndsAt), [null,deadline,null]);
+});
+
+test('a retired quiet arm cannot pause playback for the new owner', async () => {
+  const f = fixture(), listeners = new Set();
+  let pauses = 0;
+  Object.assign(f.audio, {
+    play: () => Promise.resolve(), pause: () => { pauses++; },
+    addEventListener: (_, listener) => listeners.add(listener),
+    removeEventListener: (_, listener) => listeners.delete(listener)
+  });
+  const old = f.timer.feedback.armFromGesture({isTrusted:true});
+  const stale = [...listeners][0];
+  f.timer.deactivate();
+  const next = f.timer.feedback.verifyFromGesture({isTrusted:true});
+  const before = pauses;
+  stale();
+  for (const notify of listeners) notify();
+  assert.equal((await old).ok, false);
+  assert.equal((await next).ok, true);
+  assert.equal(pauses, before);
+  assert.equal(f.audio.volume, 1);
+  assert.equal(listeners.size, 0);
 });

@@ -42,6 +42,7 @@
     let lastFeedbackCompletionKey = null;
     let pendingExpiry = null;
     let soundGeneration = 0;
+    let cancelGesture = null;
 
     const element = id => getElement(id);
     const activeWorkout = () => getActiveWorkout() || null;
@@ -165,7 +166,7 @@
     function deactivate() {
       stopTicker();
       pendingExpiry = null;
-      soundGeneration++;
+      retireSoundAttempt();
       lastAnnouncedCompletionKey = null;
       lastFeedbackCompletionKey = null;
       idleSeconds = defaultRest;
@@ -224,6 +225,12 @@
       return Boolean(event && event.isTrusted);
     }
 
+    function retireSoundAttempt() {
+      soundGeneration++;
+      if (soundSessionState === 'arming') soundSessionState = 'unverified';
+      present(() => cancelGesture?.());
+    }
+
     function attemptAudioFromGesture(event, { quiet = false, markFailure = false } = {}) {
       const generation = soundGeneration;
       const state = currentState();
@@ -234,6 +241,7 @@
       if (soundSessionState === 'unavailable') return { ok: false, reason: 'unavailable' };
       const audio = audioElement();
       if (!audioSupported()) return markFailure ? markAudioUnavailable('unsupported') : { ok: false, reason: 'unsupported' };
+      cancelGesture?.();
       resetAudio(audio);
       const previousVolume = audio.volume;
       if (quiet) {
@@ -253,11 +261,13 @@
       const cleanup = () => {
         if (settled) return;
         settled = true;
+        cancelGesture = null;
         audio.removeEventListener('playing', playingListener);
         cancelTimeout(timeoutId);
       };
       const started = new Promise(resolve => {
         playingListener = () => {
+          if (settled) return;
           restore();
           resolve();
         };
@@ -265,6 +275,13 @@
       });
       const timedOut = new Promise(resolve => {
         timeoutId = scheduleTimeout(() => resolve({ ok: false, reason: 'timeout' }), PLAY_START_TIMEOUT_MS);
+        // Retire the old listener and restore its quiet volume before a new
+        // owner can use the shared media element, even if play never settles.
+        cancelGesture = () => {
+          cleanup();
+          restore();
+          resolve({ ok: false, reason: 'stale' });
+        };
       });
       let playPromise;
       try {
@@ -280,10 +297,7 @@
         .then(() => ({ ok: true, reason: 'success' }), error => ({ ok: false, reason: 'rejected', error }));
       return Promise.race([playback, timedOut]).then(result => {
         cleanup();
-        if (!current()) {
-          if (quiet) { try { audio.volume = previousVolume; } catch {} }
-          return { ok: false, reason: 'stale' };
-        }
+        if (!current() || result.reason === 'stale') return { ok: false, reason: 'stale' };
         if (!result.ok) {
           restore();
           if (markFailure) return markAudioUnavailable(result.reason, result.error);
@@ -298,12 +312,13 @@
     }
 
     function armFromGesture(event) {
+      if (!canUseTimer()) return Promise.resolve({ ok: false, reason: 'stale' });
       if (soundSessionState === 'verified') return Promise.resolve({ ok: true, reason: 'already-verified' });
       if (soundSessionState === 'arming') return Promise.resolve({ ok: false, reason: 'arming' });
       soundSessionState = 'arming';
       const attempt = attemptAudioFromGesture(event, { quiet: true, markFailure: false });
       return Promise.resolve(attempt).then(result => {
-        if (!result.ok && soundSessionState === 'arming') soundSessionState = 'unverified';
+        if (!result.ok && result.reason !== 'stale' && soundSessionState === 'arming') soundSessionState = 'unverified';
         return result;
       });
     }
@@ -475,6 +490,10 @@
       }, 'New rest not saved.')) return false;
       // The set and this deadline are durable even if the ticker cannot render.
       pendingExpiry = null;
+      // A clock correction can give two accepted rests the same timestamp.
+      // Retire the previous cue only after this distinct start has committed.
+      lastAnnouncedCompletionKey = null;
+      lastFeedbackCompletionKey = null;
       idleSeconds = seconds;
       nextOverrideSeconds = null;
       if (supersedesElapsed) notice('timerSaveError', 'New rest saved. The previous rest ended without a completion alert.');
@@ -565,7 +584,7 @@
         else state.timerPreferences = { ...timerPreferences(), [name]: enabled };
       }, 'Timer preference not saved.', fromSettings ? 'settingsTimerError' : 'timerPreferenceError');
       if (saved) {
-        if (name === 'sound') soundGeneration++;
+        if (name === 'sound') retireSoundAttempt();
         notice(fromSettings ? 'timerPreferenceError' : 'settingsTimerError');
       }
       present(renderPreferences);
@@ -628,7 +647,7 @@
       // Concealment can precede writer retirement during an identity change.
       // Authorized rendering will reconcile the same deadline if restored.
       const suspend = () => {
-        soundGeneration++;
+        retireSoundAttempt();
         stopTicker();
         clearCompletionFeedback();
       };
