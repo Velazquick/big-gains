@@ -101,7 +101,11 @@ function renderStaleRecovery(){
   $('staleWorkoutFinish').disabled=pending||!writable;
   $('staleWorkoutDiscard').disabled=!writable;
   $('staleWorkoutGuard').hidden=writable;
-  $('staleWorkoutDiscard').textContent=staleDiscardOwner===owner&&now<cancelArmedUntil?'Tap again to discard':'Discard workout';
+  const discard=$('staleWorkoutDiscard');
+  const label=staleDiscardOwner===owner&&now<cancelArmedUntil?'Tap again to discard':'Discard workout';
+  // Replacing the pressed text node between mousedown and mouseup can
+  // suppress WebKit's click. Keep the target intact across clock ticks.
+  if(discard.textContent!==label)discard.textContent=label;
 }
 let preparedUserExport=null;
 const exercisePicker=BigGainsExercisePicker.create({catalog:exerciseCatalog,getState:()=>state,getProfileId:()=>PROFILE.id});
