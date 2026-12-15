@@ -41,10 +41,14 @@
 
     async function precache() {
       const cache = await cacheStorage.open(manifest.cacheName);
-      await Promise.all(manifest.coreAssets.map(async path => {
-        const request = new Request(absoluteUrl(path), { cache: 'reload' });
-        const response = await fetchRequired(request);
-        await cache.put(request, response);
+      // One failed fetch must not publish a partial shell. A retry after
+      // individual puts can activate with missing entries on WebKit.
+      const requests = manifest.coreAssets.map(path => new Request(absoluteUrl(path), { cache: 'reload' }));
+      await cache.addAll(requests);
+      // Do not allow a fulfilled write alone to authorize installation.
+      await Promise.all(requests.map(async request => {
+        const stored = await cache.match(request);
+        if (!stored?.ok) throw new Error(`Required asset missing from shell cache: ${request.url}`);
       }));
     }
 

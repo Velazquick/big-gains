@@ -3,23 +3,42 @@
 
   const DAY_MS = 24 * 60 * 60 * 1000;
   const list = value => Array.isArray(value) ? value : [];
-  const number = value => {
+  // Preserve recorded numeric strings, including an explicit zero. Missing fields,
+  // blanks and non-numeric JSON values must never acquire a measurement via Number().
+  function recordedNumber(value) {
+    if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
     const parsed = Number(value);
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-  };
-  const positive = value => {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-  };
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  }
+
+  function recordedField(set, field, measurement) {
+    const raw = field.name === 'duration' ? set?.duration ?? set?.durationSeconds : set?.[field.name];
+    const value = recordedNumber(raw);
+    // Train permits an explicitly stored zero for added load or assistance.
+    const zeroLoad = field.name === 'weight'
+      && ['bodyweight_plus_external', 'assistance'].includes(measurement?.loadSemantics?.resistanceSemantics);
+    return value === 0 && !field.mayBeZero && !zeroLoad ? null : value;
+  }
+
+  const number = value => recordedNumber(value) ?? 0;
+  const positive = value => recordedNumber(value) || null;
   const timestamp = value => {
+    if (value == null || typeof value === 'boolean') return null;
     const parsed = new Date(value).getTime();
     return Number.isFinite(parsed) ? parsed : null;
   };
   const catalog = () => scope.BigGainsExerciseCatalog || scope.bigGainsExerciseCatalog || null;
 
+  function compareReadings(a, b) {
+    // Match cloud-shadow's recovery order when two dates coincide. No
+    // insertion order survives remote reconstruction of content identities.
+    return timestamp(b.date) - timestamp(a.date) || Number(b.weight) - Number(a.weight);
+  }
   const profileBodyweight = weights => {
-    const entry = list(weights).find(item => positive(item?.weight) !== null);
-    return entry ? Number(entry.weight) : null;
+    const entries = list(weights).filter(item => positive(item?.weight) !== null);
+    const dated = entries.filter(entry => timestamp(entry.date) !== null);
+    const latest = dated.reduce((best, entry) => !best || compareReadings(entry,best) < 0 ? entry : best, null);
+    return positive((latest || entries[0])?.weight);
   };
   const bodyweightFrom = options => positive(options?.bodyweight);
 
@@ -31,7 +50,8 @@
     list(weights).forEach(entry => {
       const measuredAt = timestamp(entry?.date);
       const weight = positive(entry?.weight);
-      if (measuredAt === null || weight === null || measuredAt > cutoff || measuredAt <= winnerTime) return;
+        if (measuredAt === null || weight === null || measuredAt > cutoff || measuredAt < winnerTime) return;
+        if (measuredAt === winnerTime && weight <= winner) return;
       winner = weight;
       winnerTime = measuredAt;
     });
@@ -44,9 +64,9 @@
   }
 
   function estimate1RM(weight, reps) {
-    const safeWeight = number(weight);
-    const safeReps = number(reps);
-    return safeReps > 0 ? Math.round(safeWeight * (1 + safeReps / 30)) : 0;
+    const safeWeight = positive(weight);
+    const safeReps = positive(reps);
+    return safeWeight !== null && safeReps !== null ? Math.round(safeWeight * (1 + safeReps / 30)) : null;
   }
 
   function isWorkingSet(set) {
@@ -88,7 +108,7 @@
   }
 
   function repEventCount(measurement, enteredReps, set) {
-    if (['not_applicable', 'unknown'].includes(measurement.repSemantics)) return null;
+    if (enteredReps === null || ['not_applicable', 'unknown'].includes(measurement.repSemantics)) return null;
     if (measurement.repSemantics !== 'reps_per_side') return enteredReps;
     return enteredReps * (positive(set?.sideCount) || 2);
   }
@@ -131,36 +151,55 @@
     };
   }
 
+  // Read each quantity independently. A partial set can still report a distance
+  // or rep count, without becoming a complete performance or a record candidate.
+  function recordedMeasurements(set, measurement) {
+    const model = measurement.trackingModel;
+    const hasLoad = ['load_reps', 'assistance_reps', 'load_duration', 'load_distance'].includes(model);
+    const hasReps = ['load_reps', 'reps_only', 'assistance_reps'].includes(model);
+    const hasTime = ['duration', 'load_duration', 'distance_duration'].includes(model);
+    const hasDistance = ['distance_only', 'load_distance', 'distance_duration'].includes(model);
+    const enteredLoad = hasLoad ? recordedField(set, { name: 'weight', mayBeZero: measurement.ui?.loadMayBeZero }, measurement) : null;
+    const enteredReps = hasReps ? recordedField(set, { name: 'reps' }) : null;
+    const duration = hasTime ? recordedField(set, { name: 'duration' }) : null;
+    const distance = hasDistance ? recordedField(set, { name: 'distance' }) : null;
+    const measurementsRecorded = (hasLoad || hasReps || hasTime || hasDistance)
+      && measurement.loadSemantics?.resistanceSemantics !== 'unknown'
+      && (!hasLoad || enteredLoad !== null) && (!hasReps || enteredReps !== null)
+      && (!hasTime || duration !== null) && (!hasDistance || distance !== null);
+    return { enteredLoad, enteredReps, duration, distance, measurementsRecorded };
+  }
+
+  function hasRecordedMeasurements(exercise, set, options = {}) {
+    return recordedMeasurements(set, measurementFor(exercise, options)).measurementsRecorded;
+  }
+
   // EKF-4.2/4.3/4.13: interpret entered schema-v5 facts without mutating them.
   function metricsForSet(set, options = {}) {
     if (!set) return null;
     const exercise = options.exercise || null;
     const measurement = measurementFor(exercise, options);
-    const enteredLoad = number(set.weight);
-    const enteredReps = number(set.reps);
-    const duration = number(set.duration ?? set.durationSeconds);
-    const distance = number(set.distance);
+    const { enteredLoad, enteredReps, duration, distance, measurementsRecorded } = recordedMeasurements(set, measurement);
     const events = repEventCount(measurement, enteredReps, set);
     const loadUnits = loadUnitsPerEvent(measurement);
     const resistance = measurement.loadSemantics?.resistanceSemantics;
     const model = measurement.trackingModel;
-    const hasLoad = ['load_reps', 'assistance_reps', 'load_duration', 'load_distance'].includes(model);
-    const combined = hasLoad && loadUnits !== null ? enteredLoad * loadUnits : null;
+    const combined = enteredLoad !== null && loadUnits !== null ? enteredLoad * loadUnits : null;
     const combinedExternalLoad = ['external', 'bodyweight_plus_external'].includes(resistance) ? combined : null;
     const combinedIndicatedLoad = resistance === 'machine_indicated' ? combined : null;
     const bodyweight = bodyweightFrom(options);
     const effectiveSystemLoad = measurement.bodyweightModel === 'full_system' && bodyweight !== null
-      ? resistance === 'bodyweight_plus_external' ? bodyweight + enteredLoad
-        : resistance === 'assistance' ? Math.max(bodyweight - enteredLoad, 0)
+      ? resistance === 'bodyweight_plus_external' && enteredLoad !== null ? bodyweight + enteredLoad
+        : resistance === 'assistance' && enteredLoad !== null ? Math.max(bodyweight - enteredLoad, 0)
           : resistance === 'bodyweight_only' ? bodyweight : null
       : null;
-    const repVolumeEligible = ['load_reps', 'assistance_reps'].includes(model) && events !== null;
-    const externalLoadVolume = repVolumeEligible && ['external', 'bodyweight_plus_external'].includes(resistance) && loadUnits !== null ? enteredLoad * loadUnits * events : null;
-    const indicatedLoadVolume = repVolumeEligible && resistance === 'machine_indicated' && loadUnits !== null ? enteredLoad * loadUnits * events : null;
+    const repVolumeEligible = measurementsRecorded && ['load_reps', 'assistance_reps'].includes(model) && events !== null;
+    const externalLoadVolume = repVolumeEligible && combinedExternalLoad !== null ? combinedExternalLoad * events : null;
+    const indicatedLoadVolume = repVolumeEligible && combinedIndicatedLoad !== null ? combinedIndicatedLoad * events : null;
     const effectiveSystemLoadVolume = repVolumeEligible && effectiveSystemLoad !== null ? effectiveSystemLoad * events : null;
-    const externalLoadDistance = model === 'load_distance' && resistance === 'external' && combinedExternalLoad !== null ? combinedExternalLoad * distance : null;
-    const indicatedLoadDistance = model === 'load_distance' && resistance === 'machine_indicated' && combinedIndicatedLoad !== null ? combinedIndicatedLoad * distance : null;
-    const e1rm = e1rmFor({ measurement, set, enteredLoad, enteredReps, combinedExternalLoad, effectiveSystemLoad });
+    const externalLoadDistance = model === 'load_distance' && distance !== null && combinedExternalLoad !== null ? combinedExternalLoad * distance : null;
+    const indicatedLoadDistance = model === 'load_distance' && distance !== null && combinedIndicatedLoad !== null ? combinedIndicatedLoad * distance : null;
+    const e1rm = measurementsRecorded ? e1rmFor({ measurement, set, enteredLoad, enteredReps, combinedExternalLoad, effectiveSystemLoad }) : null;
     const requiresBodyweightContext = ['bodyweight_plus_external', 'assistance'].includes(resistance);
     const volumeKind = resistance === 'machine_indicated' && indicatedLoadVolume !== null ? 'indicated_load'
       : requiresBodyweightContext ? (effectiveSystemLoadVolume !== null ? 'modeled_system_load' : null)
@@ -170,9 +209,9 @@
         : volumeKind === 'external_load' ? externalLoadVolume : null;
     const effectiveLoad = requiresBodyweightContext
       ? effectiveSystemLoad
-      : effectiveSystemLoad ?? combinedExternalLoad ?? combinedIndicatedLoad ?? (hasLoad ? enteredLoad : null);
+      : effectiveSystemLoad ?? combinedExternalLoad ?? combinedIndicatedLoad ?? enteredLoad;
     return {
-      ...set, weight: enteredLoad, reps: enteredReps, enteredLoad, enteredReps, duration, distance,
+      ...set, weight: enteredLoad, reps: enteredReps, enteredLoad, enteredReps, duration, distance, measurementsRecorded,
       trackingModel: model, loadMode: loadModeFor(exercise, { ...options, measurement }),
       loadBasis: measurement.loadSemantics?.loadBasis, resistanceSemantics: resistance,
       repSemantics: measurement.repSemantics, laterality: measurement.laterality,
@@ -197,15 +236,44 @@
     return candidate.reps > winner.reps;
   }
 
-  function bestWorkingSet(source, options = {}) {
-    const exercise = Array.isArray(source) ? options.exercise : source;
-    return workingSets(source).map(set => metricsForSet(set, { ...options, exercise })).reduce((winner, candidate) => betterSet(candidate, winner) ? candidate : winner, null);
+  // Inputs are already interpreted in each session's historical bodyweight context.
+  function bestMeasuredSet(sets) {
+    return sets.reduce((winner, candidate) =>
+      isWorkingSet(candidate) && candidate.measurementsRecorded && betterSet(candidate, winner) ? candidate : winner, null);
   }
 
-  const sumMetric = (sets, key) => {
-    const values = sets.map(set => set[key]).filter(value => value !== null && Number.isFinite(Number(value)));
-    return values.length ? values.reduce((total, value) => total + Number(value), 0) : null;
-  };
+  function bestWorkingSet(source, options = {}) {
+    const exercise = Array.isArray(source) ? options.exercise : source;
+    return bestMeasuredSet(workingSets(source).map(set => metricsForSet(set, { ...options, exercise })));
+  }
+
+  function sumMetric(sets, key) {
+    let sum = null;
+    for (const set of sets) if (Number.isFinite(set[key])) sum = (sum ?? 0) + set[key];
+    return sum;
+  }
+
+  function totalReps(sets) {
+    const counted = sets.filter(set => ['load_reps', 'assistance_reps', 'reps_only'].includes(set.trackingModel));
+    return counted.some(set => set.reps === null) ? null : sumMetric(counted, 'reps');
+  }
+
+  // A same-family subtotal can be shown with a gap notice. Comparisons and
+  // complete-session totals require evidence for every working set.
+  function workingSummary(sets, kinds) {
+    const knownWorkload = kinds.size === 1 ? sumMetric(sets, 'volume') : null;
+    const volumeKnown = knownWorkload !== null && sets.every(set => Number.isFinite(set.volume));
+    return {
+      workingSets: sets, workingSetCount: sets.length,
+      missingMeasurementCount: sets.filter(set => !set.measurementsRecorded).length,
+      knownWorkload, workingSetVolume: volumeKnown ? knownWorkload : null,
+      workingSetVolumeKind: kinds.size === 1 ? [...kinds][0] : kinds.size > 1 ? 'mixed' : null,
+      externalLoadVolume: sumMetric(sets, 'externalLoadVolume'), indicatedLoadVolume: sumMetric(sets, 'indicatedLoadVolume'),
+      effectiveSystemLoadVolume: sumMetric(sets, 'effectiveSystemLoadVolume'), externalLoadDistance: sumMetric(sets, 'externalLoadDistance'),
+      indicatedLoadDistance: sumMetric(sets, 'indicatedLoadDistance'), totalReps: totalReps(sets),
+      bestWorkingSet: bestMeasuredSet(sets), effectiveLoadKnown: volumeKnown
+    };
+  }
 
   function setSummary(source, options = {}) {
     const exercise = Array.isArray(source) ? options.exercise : source;
@@ -214,26 +282,19 @@
     const contractFamily = workloadFamilyFor(exercise, options);
     const contractKind = contractFamily === 'machine_indicated' ? 'indicated_load' : contractFamily;
     if (sets.length && !kinds.size && contractKind) kinds.add(contractKind);
-    const volumeKnown = sets.length > 0 && sets.every(set => set.volume !== null) && kinds.size <= 1;
     return {
-      workingSets: sets, workingSetCount: sets.length,
-      workingSetVolume: volumeKnown ? sets.reduce((total, set) => total + set.volume, 0) : null,
-      workingSetVolumeKind: kinds.size === 1 ? [...kinds][0] : kinds.size > 1 ? 'mixed' : null,
-      externalLoadVolume: sumMetric(sets, 'externalLoadVolume'), indicatedLoadVolume: sumMetric(sets, 'indicatedLoadVolume'),
-      effectiveSystemLoadVolume: sumMetric(sets, 'effectiveSystemLoadVolume'), externalLoadDistance: sumMetric(sets, 'externalLoadDistance'),
-      indicatedLoadDistance: sumMetric(sets, 'indicatedLoadDistance'), duration: sumMetric(sets, 'duration'), distance: sumMetric(sets, 'distance'),
-      totalReps: sets.reduce((total, set) => total + set.reps, 0),
-      bestWorkingSet: sets.reduce((winner, candidate) => betterSet(candidate, winner) ? candidate : winner, null),
-      loadMode: loadModeFor(exercise, options), effectiveLoadKnown: volumeKnown
+      ...workingSummary(sets, kinds), loadMode: loadModeFor(exercise, options),
+      duration: sumMetric(sets, 'duration'), distance: sumMetric(sets, 'distance')
     };
   }
 
   function durationSeconds(workout) {
-    const stored = Number(workout?.durationSeconds);
-    if (Number.isFinite(stored) && stored >= 0) return Math.round(stored);
+    // Retrospective workouts store zero when no elapsed duration was supplied.
+    const stored = positive(workout?.durationSeconds);
+    if (stored !== null) return Math.round(stored);
     const started = timestamp(workout?.startedAt);
     const completed = timestamp(workout?.completedAt);
-    return started !== null && completed !== null && completed >= started ? Math.round((completed - started) / 1000) : 0;
+    return started !== null && completed !== null && completed > started ? Math.floor((completed - started) / 1000) : null;
   }
 
   function workoutSummary(workout, options = {}) {
@@ -242,17 +303,10 @@
     const exerciseSummaries = exercises.map(exercise => setSummary(exercise, workoutOptions));
     const working = exerciseSummaries.flatMap(summary => summary.workingSets);
     const kinds = new Set(exerciseSummaries.map(summary => summary.workingSetVolumeKind).filter(Boolean));
-    const volumeKnown = exerciseSummaries.filter(summary => summary.workingSetCount).every(summary => summary.workingSetVolume !== null) && kinds.size <= 1;
     return {
-      workingSets: working, workingSetCount: working.length,
-      workingSetVolume: volumeKnown ? exerciseSummaries.reduce((total, summary) => total + (summary.workingSetVolume || 0), 0) : null,
-      workingSetVolumeKind: kinds.size === 1 ? [...kinds][0] : kinds.size > 1 ? 'mixed' : null,
-      externalLoadVolume: sumMetric(working, 'externalLoadVolume'), indicatedLoadVolume: sumMetric(working, 'indicatedLoadVolume'),
-      effectiveSystemLoadVolume: sumMetric(working, 'effectiveSystemLoadVolume'), externalLoadDistance: sumMetric(working, 'externalLoadDistance'),
-      indicatedLoadDistance: sumMetric(working, 'indicatedLoadDistance'), totalReps: working.reduce((total, set) => total + set.reps, 0),
-      bestWorkingSet: working.reduce((winner, candidate) => betterSet(candidate, winner) ? candidate : winner, null),
-      effectiveLoadKnown: volumeKnown, durationSeconds: durationSeconds(workout), prCount: Math.round(number(workout?.prs)),
-      exerciseCount: exercises.filter(exercise => workingSets(exercise).length > 0).length
+      ...workingSummary(working, kinds),
+      durationSeconds: durationSeconds(workout), prCount: Math.round(number(workout?.prs)),
+      exerciseCount: exerciseSummaries.filter(summary => summary.workingSetCount).length
     };
   }
 
@@ -310,6 +364,7 @@
         list(exercise.sets).forEach((set, setIndex) => {
           if (!isWorkingSet(set)) return;
           const metrics = metricsForSet(set, { ...workoutOptions, exercise });
+          if (!metrics.measurementsRecorded) return;
           const candidates = [e1rmRecordFor(metrics, measurement), indicatedLoadRecordFor(metrics, measurement)].filter(Boolean);
           candidates.forEach(candidate => {
             const familyKey = candidate.recordType === 'e1rm' ? 'e1rm' : 'indicatedLoad';
@@ -354,16 +409,22 @@
   const derivePersonalRecords = derivePerformanceRecords;
 
   function performanceDelta(current, previous, options = {}) {
-    const currentBest = current?.bestWorkingSet || bestWorkingSet(current, options);
-    const previousBest = previous?.bestWorkingSet || bestWorkingSet(previous, options);
-    if (!currentBest || !previousBest) return null;
-    const weightDelta = number(currentBest.weight) - number(previousBest.weight);
-    const repsDelta = number(currentBest.reps) - number(previousBest.reps);
-    const estimatesKnown = currentBest.estimated1RM !== null && previousBest.estimated1RM !== null;
-    const estimated1RMDelta = estimatesKnown ? number(currentBest.estimated1RM) - number(previousBest.estimated1RM) : null;
+    if (!current || !previous) return null;
+    const latest = Object.hasOwn(current, 'bestWorkingSet') ? current : setSummary(current, options);
+    const prior = Object.hasOwn(previous, 'bestWorkingSet') ? previous : setSummary(previous, options);
+    const currentBest = latest.bestWorkingSet;
+    const previousBest = prior.bestWorkingSet;
+    if (latest.missingMeasurementCount || prior.missingMeasurementCount || !currentBest || !previousBest
+      || currentBest.trackingModel !== previousBest.trackingModel || currentBest.resistanceSemantics !== previousBest.resistanceSemantics
+      || !Number.isFinite(currentBest.reps) || !Number.isFinite(previousBest.reps)) return null;
+    const hasLoads = Number.isFinite(currentBest.weight) && Number.isFinite(previousBest.weight);
+    const weightDelta = hasLoads ? currentBest.weight - previousBest.weight : null;
+    const repsDelta = currentBest.reps - previousBest.reps;
+    const estimatesKnown = Number.isFinite(currentBest.estimated1RM) && Number.isFinite(previousBest.estimated1RM);
+    const estimated1RMDelta = estimatesKnown ? currentBest.estimated1RM - previousBest.estimated1RM : null;
     let improvement = null;
-    if (weightDelta > 0 && number(currentBest.reps) >= number(previousBest.reps)) improvement = { kind: 'weight', value: weightDelta, label: `+${weightDelta} lb` };
-    else if (weightDelta === 0 && repsDelta > 0) improvement = { kind: 'reps', value: repsDelta, label: `+${repsDelta} rep${repsDelta === 1 ? '' : 's'}` };
+    if (weightDelta > 0 && repsDelta >= 0 && currentBest.resistanceSemantics !== 'assistance') improvement = { kind: 'weight', value: weightDelta, label: `+${weightDelta} lb` };
+    else if ((weightDelta === 0 || currentBest.trackingModel === 'reps_only') && repsDelta > 0) improvement = { kind: 'reps', value: repsDelta, label: `+${repsDelta} rep${repsDelta === 1 ? '' : 's'}` };
     return { currentBest, previousBest, weightDelta, repsDelta, estimated1RMDelta, improvement };
   }
 
@@ -425,13 +486,13 @@
 
   function exerciseTrend(workouts, exerciseId, options = {}) {
     const sessions = exerciseHistory(workouts, exerciseId, options);
-    const best = sessions.flatMap(session => session.workingSets).reduce((winner, candidate) => betterSet(candidate, winner) ? candidate : winner, null);
+    const best = bestMeasuredSet(sessions.map(session => session.bestWorkingSet));
     return {
       exerciseId, sessions, latest: sessions[0] || null, previous: sessions[1] || null, bestWorkingSet: best,
       workloadFamily: sessions.find(session => session.workloadFamily)?.workloadFamily || null,
       points: sessions.slice().reverse().map(session => ({
-        workoutId: session.workoutId, date: session.date, weight: session.bestWorkingSet.weight, reps: session.bestWorkingSet.reps,
-        estimated1RM: session.bestWorkingSet.estimated1RM, workingSetVolume: session.workingSetVolume,
+        workoutId: session.workoutId, date: session.date, weight: session.bestWorkingSet?.weight ?? null, reps: session.bestWorkingSet?.reps ?? null,
+        estimated1RM: session.bestWorkingSet?.estimated1RM ?? null, workingSetVolume: session.workingSetVolume,
         workload: session.workload, workloadFamily: session.workloadFamily, totalReps: session.totalReps
       }))
     };
@@ -453,7 +514,7 @@
     totals.workingSetVolume = totals.workingSetVolume === null || summary.workingSetVolume === null || incompatibleKinds
       ? null
       : totals.workingSetVolume + summary.workingSetVolume;
-    totals.totalReps += summary.totalReps;
+    totals.totalReps = totals.totalReps === null || summary.totalReps === null ? null : totals.totalReps + summary.totalReps;
     totals._volumeKind = incompatibleKinds ? 'mixed' : totals._volumeKind || incomingKind;
   }
 
@@ -523,10 +584,10 @@
         workingSets(exercise).forEach(set => {
           const metrics = metricsForSet(set, { ...workoutOptions, exercise });
           if (metrics.volume === null) {
-            if (family === 'modeled_system_load') {
-              families[family].gapCount += 1;
-              gapSessions[family].add(workout.id);
-            }
+            const totals = families[family];
+            totals.gapCount += 1;
+            gapSessions[family].add(workout.id);
+            if (!metrics.measurementsRecorded) totals.missingMeasurementCount = (totals.missingMeasurementCount || 0) + 1;
             return;
           }
           families[family].total += Number(metrics.volume);
@@ -536,6 +597,7 @@
       });
     });
     WORKLOAD_FAMILIES.forEach(family => {
+      if (families[family].gapCount && !families[family].workingSetCount) families[family].total = null;
       families[family].sessionCount = contributingSessions[family].size;
       families[family].gapSessionCount = gapSessions[family].size;
     });
@@ -561,6 +623,7 @@
   }
 
   scope.BigGainsAnalytics = Object.freeze({
+    recordedNumber, recordedField, hasRecordedMeasurements, bestMeasuredSet, compareReadings,
     bestWorkingSet, bodyweightAt, derivePerformanceRecords, derivePersonalRecords, durationSeconds, estimate1RM, exerciseFamilyTotals,
     exerciseHistory, exerciseTrend, exerciseWorkloadTrend, recentWorkloadMovement, lifetimeWorkload, isWorkingSet, measurementFor, metricsForSet, muscleNames,
     muscleTotals, muscleWorkloadWindows, optionsForWorkout, performanceDelta, profileBodyweight, previousPerformance,

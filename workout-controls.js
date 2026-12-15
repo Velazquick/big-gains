@@ -35,15 +35,15 @@
     `;
   }
 
-  function summaryFor(exercise, estimate1RM, summarize = null, formatLoad = value => String(Number(value)), formatWorkload = (value, kind) => `${Math.round(value).toLocaleString('en-US')} ${kind === 'indicated_load' ? 'indicated lb' : 'lb volume'}`) {
+  function summaryFor(exercise, estimate1RM, summarize = null, formatLoad = value => String(Number(value)), formatWorkload = (value, kind) => `${Math.round(value).toLocaleString('en-US')} ${kind === 'indicated_load' ? 'indicated lb' : 'lb volume'}`, formatBest = set => `Best ${formatLoad(set.weight)} × ${Number(set.reps)}`) {
     const working = (exercise.sets || []).filter(set => !set.warmup);
     const completed = working.filter(set => set.completed);
-    const best = completed.reduce((winner, set) => {
+    const semantic = typeof summarize === 'function' ? summarize(exercise) : null;
+    const best = semantic ? semantic.bestWorkingSet : completed.reduce((winner, set) => {
       if (!winner) return set;
       return estimate1RM(Number(set.weight), Number(set.reps)) > estimate1RM(Number(winner.weight), Number(winner.reps)) ? set : winner;
     }, null);
-    const semantic = typeof summarize === 'function' ? summarize(exercise) : null;
-    const volume = semantic?.workingSetVolume ?? completed.reduce((total, set) => total + Number(set.weight || 0) * Number(set.reps || 0), 0);
+    const volume = semantic ? semantic.workingSetVolume : completed.reduce((total, set) => total + Number(set.weight || 0) * Number(set.reps || 0), 0);
     const volumeLabel = semantic?.workingSetVolume === null ? 'Workload unavailable' : formatWorkload(volume, semantic?.workingSetVolumeKind);
     return {
       complete: working.length > 0 && completed.length === working.length,
@@ -51,7 +51,7 @@
       total: working.length,
       progress: working.length ? `Set ${Math.min(completed.length + 1, working.length)} of ${working.length}` : 'No working sets',
       status: working.length ? `${completed.length}/${working.length} working sets` : 'No working sets',
-      best: best ? `Best ${formatLoad(best.weight)} × ${Number(best.reps)}` : 'Tap to open and start',
+      best: best ? formatBest(best, semantic?.missingMeasurementCount) : completed.length ? 'Measured set unavailable' : 'Tap to open and start',
       volume: volumeLabel
     };
   }
@@ -107,7 +107,7 @@
     return `<svg class="exercise-equipment-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${shape}</svg>`;
   }
 
-  function renderActive({ activeWorkout, box, finishButton, summaryBox = null, lastPerformance, performanceDelta, estimate1RM, escapeHtml, stepper, loadModeFor = exercise => exercise?.equipment === 'Bodyweight' ? 'bodyweight' : 'external', inputFieldsFor = () => null, setSummaryFor = null, formatLoad = value => String(Number(value)), formatWorkload = null, guidanceMarkupFor = () => '', unitFor = () => 'lb', supportsWarmup = () => false }) {
+  function renderActive({ activeWorkout, box, finishButton, summaryBox = null, lastPerformance, formatSet = null, performanceSetCaption = () => 'Best', performanceDelta, estimate1RM, escapeHtml, stepper, loadModeFor = exercise => exercise?.equipment === 'Bodyweight' ? 'bodyweight' : 'external', inputFieldsFor = () => null, setSummaryFor = null, formatLoad = value => String(Number(value)), formatWorkload = null, guidanceMarkupFor = () => '', unitFor = () => 'lb', supportsWarmup = () => false }) {
     if (!activeWorkout) return;
     renderSessionSummary(activeWorkout, summaryBox);
     if (!activeWorkout.exercises.length) {
@@ -134,12 +134,15 @@
         ? `<div class="active-exercise-unit-choice" role="group" aria-label="${escapeHtml(exercise.name)} weight unit">${['lb', 'kg'].map(choice => `<button type="button" data-exercise-unit="${choice}" data-ei="${exerciseIndex}" aria-pressed="${choice === unit}" aria-label="${choice === 'lb' ? 'Pounds' : 'Kilograms'}${choice === unit ? ' selected' : ''}"><span aria-hidden="true" class="unit-selected-mark">${choice === unit ? '✓' : ''}</span>${choice}</button>`).join('')}</div>`
         : '';
       const last = lastPerformance(exercise.id);
-      const previous = last ? `${exerciseLoad(last.bestWorkingSet.weight)} × ${last.bestWorkingSet.reps}` : 'First time logged';
+      const setLabel = set => formatSet ? formatSet(exercise, set) : `${exerciseLoad(set.weight)} × ${set.reps}`;
+      const previousSet = last?.bestWorkingSet ?? last?.workingSets?.[0];
+      const previous = previousSet ? setLabel(previousSet) : 'First time logged';
       const previousSets = last?.workingSets?.length > 1
-        ? last.workingSets.map(set => `${exerciseLoad(set.weight)} × ${set.reps}`).join(' · ')
+        ? last.workingSets.map(setLabel).join(' · ')
         : '';
       const improvement = performanceDelta(exercise, last)?.improvement || null;
-      const summary = summaryFor(exercise, estimate1RM, setSummaryFor, exerciseLoad, exerciseWorkload);
+      const summary = summaryFor(exercise, estimate1RM, setSummaryFor, exerciseLoad, exerciseWorkload,
+        (set, partial) => `${performanceSetCaption(set, partial)} ${setLabel(set)}`);
       const collapsed = exerciseIndex !== expandedIndex;
       const isActive = !collapsed;
       const exerciseState = summary.complete ? 'completed' : isActive ? 'current' : 'upcoming';
@@ -160,7 +163,7 @@
               <strong>${label}</strong>
             </div>
             <span class="set-number">${set.warmup ? 'W' : exercise.sets.filter(item => !item.warmup).indexOf(set) + 1}</span>
-            ${inputFields.map(field => stepper(field.name, exerciseIndex, setIndex, set[field.name] ?? '', field.step, { ...field, loadMode, compact: true })).join('')}
+            ${inputFields.map(field => stepper(field.name, exerciseIndex, setIndex, (field.name === 'duration' ? set.duration ?? set.durationSeconds : set[field.name]) ?? '', field.step, { ...field, mayBeZero: field.mayBeZero && set[field.name] != null, loadMode, compact: true })).join('')}
             <button type="button" class="set-done" aria-pressed="${set.completed === true}" data-complete-set="1" data-ei="${exerciseIndex}" data-si="${setIndex}" aria-label="${set.completed ? 'Mark set incomplete' : `Complete ${label}`}">
               <span class="set-done-icon" aria-hidden="true">${set.completed ? '✓' : current ? '→' : '○'}</span>
               <span class="set-done-text">${set.completed ? 'Done' : current ? 'Log' : 'Complete'}</span>

@@ -526,3 +526,35 @@ test('Jorge managed-owner runtime remains the two-profile switcher', async ({ pa
   await expect(page.locator('#profileSelect option')).toHaveCount(2);
   expect(await page.locator('#profileSelect option').allTextContents()).toEqual(['Jorge', 'Alexa']);
 });
+
+// Hold the actual API boundary indefinitely. A pair of transient documents
+// must hand installation to the document that owns the recovered profile.
+test('only the settled managed-member document starts a fresh installation', async ({ page }) => {
+  await installSession(page);
+  const cloud = await installCloudRoutes(page);
+  await page.addInitScript(() => {
+    const generation = Number(sessionStorage.handoffDocument || 0) + 1;
+    sessionStorage.handoffDocument = String(generation);
+    document.addEventListener('big-gains-boot-concealed', () => {
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('online'));
+      void window.bigGainsPwaUpdate?.check(true);
+    });
+    navigator.serviceWorker.register = () => {
+      const calls = JSON.parse(sessionStorage.registrationCalls || '[]');
+      calls.push([generation, window.BigGainsBootGate.status().state]);
+      sessionStorage.registrationCalls = JSON.stringify(calls);
+      return new Promise(() => {});
+    };
+  });
+  await openApp(page, { profileId: 'alexa' });
+  const result = await page.evaluate(({ storageKey, queueKey }) => {
+    const saved = JSON.parse(localStorage.getItem(storageKey));
+    return { calls: JSON.parse(sessionStorage.registrationCalls || '[]'),
+      profile: BigGainsAppRuntime.profileId, workouts: saved.workouts,
+      active: saved.activeWorkout.id, queue: localStorage.getItem(queueKey) };
+  }, { storageKey, queueKey });
+  expect(result).toEqual({ calls: [[3, 'verified']], profile: 'alexa',
+    workouts: [cloud.fixture.completedWorkout], active: 'alexa-active', queue: null });
+  expect(cloud.applicationWrites).toEqual([]);
+});

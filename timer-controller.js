@@ -7,6 +7,7 @@
   function create({
     getState,
     getActiveWorkout,
+    canUseTimer = () => true,
     persist,
     resolveRestDuration,
     setPetState,
@@ -39,6 +40,9 @@
     let lastAnnouncedCompletionKey = null;
     let soundSessionState = 'unverified';
     let lastFeedbackCompletionKey = null;
+    let pendingExpiry = null;
+    let soundGeneration = 0;
+    let cancelGesture = null;
 
     const element = id => getElement(id);
     const activeWorkout = () => getActiveWorkout() || null;
@@ -50,9 +54,47 @@
     const restLabel = seconds => seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
     function timerPreferences() {
-      const state = currentState();
-      if (!state.timerPreferences) state.timerPreferences = { sound: true, vibration: true };
-      return state.timerPreferences;
+      return currentState().timerPreferences || { sound: true, vibration: true };
+    }
+
+    function present(effect) {
+      try { return effect(); }
+      catch (error) { warn('Timer presentation failed', error); }
+    }
+
+    function notice(id, message = '') {
+      present(() => {
+        const target = element(id);
+        if (!target) return;
+        target.textContent = message;
+        target.hidden = !message;
+      });
+    }
+
+    // The synchronous profile writer serializes the live model. Nothing after
+    // its acknowledgement (including a UI refresh) can reject the write.
+    function commitField(target, key, stage, failure, region = 'timerSaveError') {
+      const presentBefore = Object.hasOwn(target, key);
+      const previous = target[key];
+      try {
+        stage();
+        if (persist()?.committed !== true) throw new Error('Timer change was not committed.');
+      } catch (error) {
+        if (presentBefore) target[key] = previous;
+        else delete target[key];
+        const recovery = String(error?.code).startsWith('local-')
+          ? 'Close other tabs and reopen your saved workout.'
+          : 'Check device storage and try again.';
+        notice(region, failure + ' ' + recovery);
+        return false;
+      }
+      notice(region);
+      return true;
+    }
+
+    function expiryPending(deadline) {
+      return !!pendingExpiry && pendingExpiry.deadline === deadline && pendingExpiry.state === currentState()
+        && pendingExpiry.workout === activeWorkout();
     }
 
     function currentRestDeadline() {
@@ -72,14 +114,16 @@
 
     function stopTicker() {
       runGeneration += 1;
-      cancelInterval(ticker);
+      const previous = ticker;
       ticker = null;
+      present(() => cancelInterval(previous));
     }
 
     function clearCompletionFeedback() {
       feedbackGeneration += 1;
-      cancelTimeout(feedbackReset);
+      const previous = feedbackReset;
       feedbackReset = null;
+      present(() => cancelTimeout(previous));
       element('timerCard')?.classList.remove('timer-feedback-ready', 'timer-completing');
       const status = element('timerFeedbackStatus');
       if (status) status.textContent = '';
@@ -90,6 +134,7 @@
       if (!card) return false;
       card.classList.remove('hidden', 'timer-feedback-ready', 'timer-completing', 'timer-dismissing');
       card.dataset.timerState = next;
+      element('timerRetry')?.classList.toggle('hidden', next !== 'elapsed');
       if (next === 'ready') card.classList.add('timer-feedback-ready', 'timer-completing');
       if (next === 'idle') card.classList.add('hidden');
       remainingSeconds = Math.max(0, Number(remaining) || 0);
@@ -120,9 +165,16 @@
 
     function deactivate() {
       stopTicker();
-      clearCompletionFeedback();
+      pendingExpiry = null;
+      retireSoundAttempt();
+      lastAnnouncedCompletionKey = null;
+      lastFeedbackCompletionKey = null;
       idleSeconds = defaultRest;
       nextOverrideSeconds = null;
+      notice('timerSaveError');
+      notice('timerPreferenceError');
+      notice('settingsTimerError');
+      clearCompletionFeedback();
       setTimerPresetsOpen(false);
       const card = element('timerCard');
       if (card) {
@@ -139,6 +191,7 @@
       lastAnnouncedCompletionKey = completionKey;
       clearCompletionFeedback();
       const expectedFeedbackGeneration = feedbackGeneration;
+      const owner = activeWorkout(), state = currentState();
       setLifecycle('ready', {
         message: "Rest complete. You're up.",
         status: 'Rest complete. Ready for your next set.',
@@ -147,7 +200,7 @@
       feedbackReset = scheduleTimeout(() => {
         if (
           expectedFeedbackGeneration === feedbackGeneration
-          && activeWorkout()
+          && canUseTimer() && activeWorkout() === owner && currentState() === state
           && !currentRestDeadline()
           && element('timerCard')?.dataset.timerState === 'ready'
         ) showIdle('Ready for your next set.');
@@ -172,12 +225,23 @@
       return Boolean(event && event.isTrusted);
     }
 
+    function retireSoundAttempt() {
+      soundGeneration++;
+      if (soundSessionState === 'arming') soundSessionState = 'unverified';
+      present(() => cancelGesture?.());
+    }
+
     function attemptAudioFromGesture(event, { quiet = false, markFailure = false } = {}) {
+      const generation = soundGeneration;
+      const state = currentState();
+      const current = () => generation === soundGeneration && currentState() === state && canUseTimer();
+      if (!current()) return { ok: false, reason: 'stale' };
       if (!timerPreferences().sound) return { ok: false, reason: 'disabled' };
       if (!isDirectUserGesture(event)) return { ok: false, reason: 'gesture' };
       if (soundSessionState === 'unavailable') return { ok: false, reason: 'unavailable' };
       const audio = audioElement();
       if (!audioSupported()) return markFailure ? markAudioUnavailable('unsupported') : { ok: false, reason: 'unsupported' };
+      cancelGesture?.();
       resetAudio(audio);
       const previousVolume = audio.volume;
       if (quiet) {
@@ -197,11 +261,13 @@
       const cleanup = () => {
         if (settled) return;
         settled = true;
+        cancelGesture = null;
         audio.removeEventListener('playing', playingListener);
         cancelTimeout(timeoutId);
       };
       const started = new Promise(resolve => {
         playingListener = () => {
+          if (settled) return;
           restore();
           resolve();
         };
@@ -209,6 +275,13 @@
       });
       const timedOut = new Promise(resolve => {
         timeoutId = scheduleTimeout(() => resolve({ ok: false, reason: 'timeout' }), PLAY_START_TIMEOUT_MS);
+        // Retire the old listener and restore its quiet volume before a new
+        // owner can use the shared media element, even if play never settles.
+        cancelGesture = () => {
+          cleanup();
+          restore();
+          resolve({ ok: false, reason: 'stale' });
+        };
       });
       let playPromise;
       try {
@@ -224,6 +297,7 @@
         .then(() => ({ ok: true, reason: 'success' }), error => ({ ok: false, reason: 'rejected', error }));
       return Promise.race([playback, timedOut]).then(result => {
         cleanup();
+        if (!current() || result.reason === 'stale') return { ok: false, reason: 'stale' };
         if (!result.ok) {
           restore();
           if (markFailure) return markAudioUnavailable(result.reason, result.error);
@@ -238,12 +312,13 @@
     }
 
     function armFromGesture(event) {
+      if (!canUseTimer()) return Promise.resolve({ ok: false, reason: 'stale' });
       if (soundSessionState === 'verified') return Promise.resolve({ ok: true, reason: 'already-verified' });
       if (soundSessionState === 'arming') return Promise.resolve({ ok: false, reason: 'arming' });
       soundSessionState = 'arming';
       const attempt = attemptAudioFromGesture(event, { quiet: true, markFailure: false });
       return Promise.resolve(attempt).then(result => {
-        if (!result.ok && soundSessionState === 'arming') soundSessionState = 'unverified';
+        if (!result.ok && result.reason !== 'stale' && soundSessionState === 'arming') soundSessionState = 'unverified';
         return result;
       });
     }
@@ -253,6 +328,8 @@
     }
 
     function playVerifiedCompletion() {
+      const generation = soundGeneration;
+      const state = currentState();
       if (soundSessionState !== 'verified' || !timerPreferences().sound) return false;
       const audio = audioElement();
       if (!audioSupported()) return false;
@@ -268,6 +345,7 @@
       const fail = (reason, error) => {
         if (settled) return;
         cleanup();
+        if (generation !== soundGeneration || currentState() !== state || !canUseTimer()) return;
         resetAudio(audio);
         markAudioUnavailable(reason, error);
       };
@@ -293,7 +371,7 @@
       let vibrated = false;
       // Completion never verifies or retries audio. It requests one playback only
       // after successful session arming and never blocks the visual cue.
-      if (timerPreferences().sound) sounded = playVerifiedCompletion();
+      if (timerPreferences().sound) sounded = present(playVerifiedCompletion) === true;
       if (timerPreferences().vibration && vibrationAvailable()) {
         try { vibrated = navigatorTarget.vibrate([150, 80, 150]) !== false; } catch { vibrated = false; }
       }
@@ -310,60 +388,79 @@
     });
 
     function complete(deadline, workoutId = activeWorkout()?.id) {
+      if (!canUseTimer()) return false;
       const expectedDeadline = Number(deadline);
       const currentDeadline = currentRestDeadline();
       const active = activeWorkout();
-      if (!active || active.id !== workoutId || currentDeadline !== expectedDeadline || expectedDeadline > now()) return false;
+      if (!active || active.id !== workoutId || currentDeadline !== expectedDeadline
+        || (expectedDeadline > now() && !expiryPending(expectedDeadline))) return false;
       const completionKey = `${workoutId}:${expectedDeadline}`;
       stopTicker();
-      currentState().restTimerEndsAt = null;
-      persist();
-      setPetState('ready');
-      showCompletionFeedback(completionKey);
-      completeFeedback(completionKey);
+      // The original absolute deadline is also the durable retry record. Do
+      // not keep ticking, write every second, or announce an uncommitted end.
+      if (!commitField(currentState(), 'restTimerEndsAt', () => {
+        currentState().restTimerEndsAt = null;
+      }, 'Rest elapsed. Completion not saved.')) {
+        pendingExpiry = { state: currentState(), workout: active, deadline: expectedDeadline };
+        remainingSeconds = 0;
+        present(() => setLifecycle('elapsed', { remaining: 0, message: 'Rest elapsed. Retry save.' }));
+        return false;
+      }
+      pendingExpiry = null;
+      present(() => setPetState('ready'));
+      present(() => showCompletionFeedback(completionKey));
+      present(() => completeFeedback(completionKey));
       return true;
     }
 
     function run() {
       stopTicker();
-      clearCompletionFeedback();
       const deadline = currentRestDeadline();
-      const workoutId = activeWorkout()?.id;
+      const owner = activeWorkout(), state = currentState(), workoutId = owner?.id;
       if (!deadline) {
         if (activeWorkout()) showIdle();
         else deactivate();
         return false;
       }
-      if (deadline <= now()) return complete(deadline, workoutId);
+      if (deadline <= now() || expiryPending(deadline)) return complete(deadline, workoutId);
       const expectedRunGeneration = runGeneration;
-      setLifecycle('running', {
-        message: 'Recover. Your next set is waiting.',
-        remaining: Math.max(0, Math.ceil((deadline - now()) / 1000))
-      });
-      setPetState('attentive');
       const tick = () => {
         if (
-          expectedRunGeneration !== runGeneration
+          expectedRunGeneration !== runGeneration || !canUseTimer()
+          || currentState() !== state || activeWorkout() !== owner
           || activeWorkout()?.id !== workoutId
           || currentRestDeadline() !== deadline
         ) return false;
         remainingSeconds = Math.max(0, Math.ceil((deadline - now()) / 1000));
-        renderTimer();
         if (remainingSeconds <= 0) return complete(deadline, workoutId);
+        present(renderTimer);
         return true;
       };
-      if (tick()) ticker = scheduleInterval(tick, 1000);
+      try {
+        clearCompletionFeedback();
+        setLifecycle('running', {
+          message: 'Recover. Your next set is waiting.',
+          remaining: Math.max(0, Math.ceil((deadline - now()) / 1000))
+        });
+        present(() => setPetState('attentive'));
+      } finally {
+        // A saved deadline still runs if its first render throws. An expiry
+        // during that render invalidates this generation before it can arm.
+        if (tick() && expectedRunGeneration === runGeneration) ticker = scheduleInterval(tick, 1000);
+      }
       return true;
     }
 
     function reconcile() {
+      if (!canUseTimer()) return false;
       if (!activeWorkout()) {
         deactivate();
         return false;
       }
       const deadline = currentRestDeadline();
       if (!deadline) {
-        if (['running', 'unavailable'].includes(element('timerCard')?.dataset.timerState)) showIdle();
+        const lifecycle = element('timerCard')?.dataset.timerState;
+        if (['running', 'unavailable', 'elapsed'].includes(lifecycle) || (lifecycle === 'ready' && feedbackReset === null)) showIdle();
         else {
           const skip = element('timerSkip');
           if (skip) skip.disabled = true;
@@ -371,14 +468,15 @@
         if (documentTarget.body?.dataset.workoutPetState !== 'ready') setPetState('calm');
         return true;
       }
-      if (deadline <= now()) return complete(deadline);
+      if (deadline <= now() || expiryPending(deadline)) return complete(deadline);
       return run();
     }
 
     function start(exerciseIndex) {
       const active = activeWorkout();
       const state = currentState();
-      if (!active || !state) return false;
+      if (!active || !state || !canUseTimer()) return false;
+      const supersedesElapsed = expiryPending(currentRestDeadline());
       const seconds = Number(resolveRestDuration({
         activeWorkout: active,
         state,
@@ -387,45 +485,59 @@
         overrideSeconds: nextOverrideSeconds
       })) || defaultRest;
       const exercise = active.exercises?.[exerciseIndex];
-      state.restTimerEndsAt = now() + seconds * 1000;
-      persist();
-      run();
-      const message = element('timerNext');
-      if (message && exercise) message.textContent = `${exercise.name} · ${restLabel(seconds)} recovery.`;
+      if (!commitField(state, 'restTimerEndsAt', () => {
+        state.restTimerEndsAt = now() + seconds * 1000;
+      }, 'New rest not saved.')) return false;
+      // The set and this deadline are durable even if the ticker cannot render.
+      pendingExpiry = null;
+      // A clock correction can give two accepted rests the same timestamp.
+      // Retire the previous cue only after this distinct start has committed.
+      lastAnnouncedCompletionKey = null;
+      lastFeedbackCompletionKey = null;
       idleSeconds = seconds;
       nextOverrideSeconds = null;
+      if (supersedesElapsed) notice('timerSaveError', 'New rest saved. The previous rest ended without a completion alert.');
+      run();
+      const message = element('timerNext');
+      if (message && exercise && ticker !== null) message.textContent = `${exercise.name} · ${restLabel(seconds)} recovery.`;
       return seconds;
     }
 
     function skip() {
-      if (!activeWorkout()) return false;
-      stopTicker();
+      if (!activeWorkout() || !canUseTimer()) return false;
       const state = currentState();
-      if (state.restTimerEndsAt !== null) {
+      const deadline = currentRestDeadline();
+      if (!deadline) return false;
+      if (deadline <= now() || expiryPending(deadline)) return complete(deadline);
+      if (!commitField(state, 'restTimerEndsAt', () => {
         state.restTimerEndsAt = null;
-        persist();
-      }
-      setTimerPresetsOpen(false);
-      showIdle('Rest skipped. Timer ready for the next set.');
-      setPetState('calm');
+      }, 'Skip not saved. Your original rest is still running.')) return false;
+      stopTicker();
+      present(() => setTimerPresetsOpen(false));
+      present(() => showIdle('Rest skipped. Timer ready for the next set.'));
+      present(() => setPetState('calm'));
       return true;
     }
 
     function selectPreset(seconds) {
       seconds = Number(seconds);
-      if (!Number.isFinite(seconds) || seconds <= 0) return false;
+      if (!canUseTimer() || !activeWorkout() || !Number.isFinite(seconds) || seconds <= 0) return false;
       const deadline = currentRestDeadline();
-      setTimerPresetsOpen(false);
-      if (deadline && deadline > now()) {
-        currentState().restTimerEndsAt = now() + seconds * 1000;
+      if (deadline && deadline > now() && !expiryPending(deadline)) {
+        const state = currentState();
+        if (!commitField(state, 'restTimerEndsAt', () => {
+          state.restTimerEndsAt = now() + seconds * 1000;
+        }, 'Duration not saved. Your original rest is still running.')) return false;
         idleSeconds = seconds;
-        persist();
+        present(() => setTimerPresetsOpen(false));
         run();
         return true;
       }
+      if (deadline && !complete(deadline)) return false;
+      setTimerPresetsOpen(false);
       idleSeconds = seconds;
       nextOverrideSeconds = seconds;
-      showIdle(`Next rest set to ${formatTime(seconds)}.`);
+      if (feedbackReset === null) showIdle(`Next rest set to ${formatTime(seconds)}.`);
       return true;
     }
 
@@ -437,6 +549,10 @@
 
     function renderPreferences() {
       const preferences = timerPreferences();
+      const settingsSound = element('settingsTimerSound');
+      const settingsVibration = element('settingsTimerVibration');
+      if (settingsSound) settingsSound.checked = preferences.sound;
+      if (settingsVibration) settingsVibration.checked = preferences.vibration;
       const sound = element('timerSoundToggle');
       const vibration = element('timerVibrationToggle');
       const soundAvailable = audioAvailable();
@@ -456,12 +572,23 @@
       }
     }
 
-    function togglePreference(name) {
-      const preferences = timerPreferences();
-      preferences[name] = !preferences[name];
-      persist();
-      renderPreferences();
-      return preferences[name];
+    function savePreference(name, enabled, fromSettings = false) {
+      if (!canUseTimer()) {
+        present(renderPreferences);
+        return false;
+      }
+      const state = currentState();
+      const preferences = state.timerPreferences;
+      const saved = commitField(preferences || state, preferences ? name : 'timerPreferences', () => {
+        if (preferences) preferences[name] = enabled;
+        else state.timerPreferences = { ...timerPreferences(), [name]: enabled };
+      }, 'Timer preference not saved.', fromSettings ? 'settingsTimerError' : 'timerPreferenceError');
+      if (saved) {
+        if (name === 'sound') retireSoundAttempt();
+        notice(fromSettings ? 'timerPreferenceError' : 'settingsTimerError');
+      }
+      present(renderPreferences);
+      return saved;
     }
 
     function soundResultMessage(result) {
@@ -489,21 +616,43 @@
         if (preset) selectPreset(preset.dataset.timerPreset);
       });
       bind('timerSkip', 'click', skip);
+      bind('timerRetry', 'click', () => {
+        const deadline = currentRestDeadline();
+        if (deadline && expiryPending(deadline)) complete(deadline);
+      });
+      bind('settingsTimerSound', 'change', event => savePreference('sound', event.target.checked, true));
+      bind('settingsTimerVibration', 'change', event => savePreference('vibration', event.target.checked, true));
       bind('timerSoundToggle', 'click', async event => {
-        const enabled = togglePreference('sound');
+        const enabled = !timerPreferences().sound;
+        if (!savePreference('sound', enabled)) return;
         if (!enabled) {
           setFeedbackStatus('Sound off. Visual feedback stays on.');
           return;
         }
-        const result = await verifyFromGesture(event);
-        setFeedbackStatus(soundResultMessage(result));
+        const owner = currentState(), generation = soundGeneration;
+        const result = await verifyFromGesture(event).catch(error => {
+          warn('Sound preference saved, but playback could not be verified.', error);
+          return { ok: false, reason: 'rejected' };
+        });
+        if (currentState() === owner && generation === soundGeneration && canUseTimer()) {
+          setFeedbackStatus(soundResultMessage(result));
+        }
       });
       bind('timerVibrationToggle', 'click', () => {
-        if (vibrationAvailable()) togglePreference('vibration');
+        if (vibrationAvailable()) savePreference('vibration', !timerPreferences().vibration);
       });
       documentTarget.addEventListener('visibilitychange', () => {
         if (documentTarget.visibilityState === 'visible') reconcile();
       });
+      // Concealment can precede writer retirement during an identity change.
+      // Authorized rendering will reconcile the same deadline if restored.
+      const suspend = () => {
+        retireSoundAttempt();
+        stopTicker();
+        clearCompletionFeedback();
+      };
+      documentTarget.addEventListener('big-gains-boot-concealed', suspend);
+      documentTarget.addEventListener('big-gains-boot-recovery', suspend);
       windowTarget.addEventListener('pageshow', reconcile);
       windowTarget.addEventListener('focus', reconcile);
       renderPreferences();

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { openApp } from './helpers/app.js';
+import { downloadFile } from './helpers/download.js';
 import { recoveryResponseGate, observeRestorationThenReady } from './helpers/recovery.js';
 
 // Keep synthetic cloud traffic inside Playwright routing in every browser.
@@ -521,9 +522,8 @@ test('wrong profile ID cannot normalize into a disposable blank artifact', async
   await openApp(page, { expected: 'recovery', reason: 'local-state-unreadable' });
   expect(await page.evaluate(() => BigGainsBootGate.canRender())).toBe(false);
   await expect(page.locator('#bootShell')).toBeVisible();
-  const download = page.waitForEvent('download');
-  await page.locator('#downloadRecoveryData').click();
-  expect(await readFile(await (await download).path(), 'utf8')).toBe(JSON.stringify(mismatched));
+  const { path } = await downloadFile(page, '#downloadRecoveryData');
+  expect(await test.step('Download recovery · read file', () => readFile(path, 'utf8'))).toBe(JSON.stringify(mismatched));
 
   expect(await page.evaluate(() => BigGainsManagedProfileRecovery.needsRecoveryForCurrentRuntime())).toBe(false);
   const result = await directRecovery(page);
@@ -539,9 +539,8 @@ test('invalid local profile JSON cannot normalize into a disposable blank artifa
   await openApp(page, { expected: 'recovery', reason: 'local-state-unreadable' });
   expect(await page.evaluate(() => BigGainsBootGate.canRender())).toBe(false);
   await expect(page.locator('#bootShell')).toBeVisible();
-  const download = page.waitForEvent('download');
-  await page.locator('#downloadRecoveryData').click();
-  expect(await readFile(await (await download).path(), 'utf8')).toBe('{invalid-profile-json');
+  const { path } = await downloadFile(page, '#downloadRecoveryData');
+  expect(await test.step('Download recovery · read file', () => readFile(path, 'utf8'))).toBe('{invalid-profile-json');
 
   expect(await page.evaluate(() => BigGainsManagedProfileRecovery.needsRecoveryForCurrentRuntime())).toBe(false);
   const result = await directRecovery(page);

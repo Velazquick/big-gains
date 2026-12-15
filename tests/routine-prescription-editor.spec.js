@@ -1,7 +1,6 @@
-import { openLibraryFromMore } from './helpers/app.js';
+import { openApp, openLibraryFromMore, reloadApp, waitForAppRuntime } from './helpers/app.js';
 import { expect, test } from '@playwright/test';
 import { activeWorkout, blankState, completedWorkout, installLocalStorageFixture, readStoredJson, STORAGE_KEYS } from './fixtures/local-storage.js';
-import { openApp } from './helpers/app.js';
 
 const SZW_CLIENT_ID = 'independent-09034233fa064233b85018aec182764d';
 
@@ -169,7 +168,7 @@ test('SZW routine prescriptions remain independent across routine types and surv
     state.customRoutines.SzwPush2 = [{ exerciseId: 'dumbbell-bench-press', workingSets: 2, targetReps: '10–12' }];
     saveState();
   });
-  await page.reload();
+  await reloadApp(page, { profileId: SZW_CLIENT_ID });
   await expect(page.locator('#sessionTypeSelector')).toBeAttached();
 
   const routines = await page.evaluate(async () => {
@@ -224,6 +223,7 @@ test('Jorge and Alexa retain their existing presentation tokens and routine edit
   await expect(page.locator('[data-routine-index]')).toHaveCount(6);
   await page.locator('#cancelRoutineDialog').click();
   await Promise.all([page.waitForNavigation(), page.locator('#profileSelect').selectOption('alexa')]);
+  await waitForAppRuntime(page, { profileId: 'alexa' });
   await expect(page.locator('#sessionTypeSelector')).toBeAttached();
   await expect(page.locator('html')).toHaveAttribute('data-profile', 'alexa');
   expect(await page.locator('html').evaluate(element => getComputedStyle(element).getPropertyValue('--accent').trim())).toBe('#c85f98');

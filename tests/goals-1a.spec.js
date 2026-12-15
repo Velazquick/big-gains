@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { installLocalStorageFixture, readStoredJson, STORAGE_KEYS } from './fixtures/local-storage.js';
-import { openApp } from './helpers/app.js';
+import { openApp, reloadApp, waitForAppRuntime } from './helpers/app.js';
 
 const BENCH_CANONICAL_ID = 'fe9b24dd-e6db-41d3-9395-596830a0a37a';
 
@@ -68,7 +68,7 @@ test('G1-2.1/G1-2.5: creation persists an exact opaque EKF identity with guidanc
   });
   expect(stored.goals.strengthGoals[0].goalId).toMatch(/^[0-9a-f-]{20,}$/i);
   await expect(page.locator('#activeGoalsList')).toContainText('Tracking only');
-  await page.reload();
+  await reloadApp(page, { profileId: 'jorge' });
   await expect(page.locator('#todayGoalsHeadline')).toHaveText('Barbell Bench Press');
   await expect(page.locator('#todayGoalsDetail')).toContainText('Target 250 lb total · Guidance off');
 });
@@ -113,7 +113,7 @@ test('G1-2.8/G1-5.2: guidance toggle does not rewrite an already-created active 
   const after = await page.evaluate(() => ({ active: structuredClone(active), routines: structuredClone(state.customRoutines), workouts: structuredClone(state.workouts) }));
   expect(after).toEqual(before);
   expect((await readStoredJson(page, STORAGE_KEYS.jorge)).goals.strengthGoals[0].guidanceEnabled).toBe(true);
-  await page.reload();
+  await reloadApp(page, { profileId: 'jorge' });
   await openGoals(page);
   await expect(page.locator('[data-goal-guidance]').first()).toBeChecked();
   await expect(page.locator('#activePanel input[data-field="weight"]').first()).toHaveValue('135');
@@ -226,6 +226,7 @@ test('G1-12.5: goals stay isolated across managed profiles', async ({ page }) =>
     page.waitForNavigation(),
     page.locator('#profileSelect').selectOption('alexa')
   ]);
+  await waitForAppRuntime(page, { profileId: 'alexa' });
   await expect(page.locator('#todayGoalsHeadline')).toHaveText('Set a strength goal');
   expect((await readStoredJson(page, STORAGE_KEYS.alexa)).goals).not.toHaveProperty('strengthGoals');
 
@@ -233,6 +234,7 @@ test('G1-12.5: goals stay isolated across managed profiles', async ({ page }) =>
     page.waitForNavigation(),
     page.locator('#profileSelect').selectOption('jorge')
   ]);
+  await waitForAppRuntime(page, { profileId: 'jorge' });
   await expect(page.locator('#todayGoalsHeadline')).toHaveText('Barbell Bench Press');
   expect(await page.evaluate(() => {
     const foreign = { ...state.goals.strengthGoals[0], profileId: 'alexa', accountId: 'local-alexa' };

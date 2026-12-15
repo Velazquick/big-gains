@@ -1,12 +1,14 @@
 import { expect, test } from '@playwright/test';
 import { installLocalStorageFixture, readStoredJson, STORAGE_KEYS } from './fixtures/local-storage.js';
-import { jorgeState, openApp } from './helpers/app.js';
+import { jorgeState, openApp, waitForAppRuntime } from './helpers/app.js';
 
 async function switchProfile(page, profileId) {
   await Promise.all([
     page.waitForNavigation(),
     page.locator('#profileSelect').selectOption(profileId)
   ]);
+  // Starting a workout before shell composition can hide the next profile switch.
+  await waitForAppRuntime(page, { profileId });
   await expect(page.locator('#profileSelect')).toHaveValue(profileId);
 }
 
@@ -53,7 +55,7 @@ test('WorkoutSessionController exposes a frozen domain API and an exact pure ses
     instanceKeys: [
       'start', 'startProgram', 'resume', 'replace', 'loadRoutine', 'repairEmpty', 'addExercise',
       'focusExercise', 'moveExercise', 'toggleExercise', 'requiresExerciseSwapConfirmation', 'swapExercise', 'removeExercise', 'addSet', 'addWarmupSet',
-      'removeSet', 'updateSet', 'adjustSet', 'toggleSetCompleted', 'complete', 'discard'
+      'removeSet', 'updateSet', 'updateExercise', 'adjustSet', 'toggleSetCompleted', 'complete', 'discard'
     ],
     frozenFactory: true,
     frozenInstance: true,
@@ -413,6 +415,9 @@ test('Jorge and Alexa session state remains isolated across controller recreatio
   const alexaId = await page.evaluate(() => workoutSessionController.start('Other', { loadRoutine: false, scroll: false }).id);
   expect(alexaId).not.toBe(jorgeId);
 
+  expect(await page.evaluate(() => workoutSessionController.resume(false).id)).toBe(alexaId);
+  await page.getByRole('button', { name: 'Exit Workout Mode' }).click();
+  await expect(page.locator('#profileSelect')).toBeVisible();
   await switchProfile(page, 'jorge');
   expect(await page.evaluate(() => active?.id)).toBe(jorgeId);
   expect((await readStoredJson(page, STORAGE_KEYS.alexa)).activeWorkout.id).toBe(alexaId);
