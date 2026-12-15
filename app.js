@@ -684,15 +684,60 @@ notesApi.initialize({state,saveState});
 progressApi.initialize({getState:()=>state,getAnalyticsOptions:analyticsOptions,exercises:CATALOG_EXERCISES,analytics:analyticsApi,fmtDate,escapeHtml,workoutLabel:completionWorkoutLabel,openHistory,closeHistory,closeRoutineEditor});
 retrospectiveApi.initialize();
 document.addEventListener('big-gains-boot-authorized',renderAll);
+function offerRecoveryDownload(raw){
+  const button=document.createElement('button'),status=document.createElement('p');
+  button.id='downloadRecoveryData';
+  button.type='button';
+  button.className='ghost';
+  button.textContent='Download saved data for recovery';
+  status.id='recoveryDownloadStatus';
+  button.setAttribute('aria-describedby',status.id);
+  // A click is not a consumption acknowledgement. Keep one immutable URL
+  // for this recovery view, including repeated attempts. The document owns
+  // it until a gate transition, retirement or normal document destruction.
+  let url=null;
+  function refresh(){
+    const gate=window.BigGainsBootGate.status();
+    const available=gate.state==='recovery'&&gate.reason==='local-state-unreadable'
+      &&bigGainsStatePersistence.writerStatus()==='owned';
+    button.hidden=status.hidden=!available;
+    if(!available){
+      status.textContent='';
+      if(url!==null)URL.revokeObjectURL(url);
+      url=null;
+    }
+    return available;
+  }
+  button.addEventListener('click',()=>{
+    if(!refresh())return;
+    try{
+      if(url===null)url=URL.createObjectURL(new Blob([raw],{type:'application/json'}));
+      const link=document.createElement('a');
+      link.href=url;
+      link.download=`big-gains-recovery-${PROFILE.id}.json`;
+      link.click();
+      status.textContent='Check Downloads or Files for the recovery file. If it is missing, try again.';
+    }catch{
+      status.textContent=url===null
+        ?'We could not prepare the recovery file. Try again. Your saved data is unchanged.'
+        :'We could not start the download. Try again. Your saved data is unchanged.';
+    }
+  });
+  for(const event of ['big-gains-boot-concealed','big-gains-boot-authorized','big-gains-boot-recovery']){
+    document.addEventListener(event,refresh);
+  }
+  window.addEventListener('pagehide',event=>{if(event.persisted)refresh();});
+  $('bootShellDetail').parentElement.append(button,status);
+  refresh();
+}
 function preparePersistence(){
   if(statePersistenceApi.status().writable)return true;
-  window.BigGainsBootGate.recover('Saved training could not be read safely. The original data is unchanged. Download it for recovery before making any changes.','local-state-unreadable');
+  const raw=statePersistenceApi.originalRaw();
+  window.BigGainsBootGate.recover(raw===null
+    ?'Saved training could not be read. Check site storage access and reload. The original data is unchanged.'
+    :'Saved training could not be read safely. The original data is unchanged. Download it for recovery before making any changes.','local-state-unreadable');
   $('bootRetry')?.removeAttribute('hidden');
-  if(statePersistenceApi.originalRaw()!==null&&!$('downloadRecoveryData')){
-    const button=document.createElement('button');button.id='downloadRecoveryData';button.className='ghost';button.textContent='Download saved data for recovery';
-    button.addEventListener('click',()=>{const url=URL.createObjectURL(new Blob([statePersistenceApi.originalRaw()],{type:'application/json'})),link=document.createElement('a');link.href=url;link.download=`big-gains-recovery-${PROFILE.id}.json`;link.click();URL.revokeObjectURL(url);});
-    $('bootShellDetail').parentElement.appendChild(button);
-  }
+  if(raw!==null&&!$('downloadRecoveryData'))offerRecoveryDownload(raw);
   return false;
 }
 window.BigGainsAppRuntime=Object.freeze({initialized:true,profileId:PROFILE.id,preparePersistence,updateSafety:()=>{

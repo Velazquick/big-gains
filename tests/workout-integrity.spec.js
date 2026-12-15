@@ -153,6 +153,155 @@ for (const corrupt of ['null', '{"version":99,"profileId":"jorge","workouts":[],
   });
 }
 
+// Keep the original unsynchronized corrupt-state cases above. These controls
+// exercise the lifetime of the browser's real download, including its file.
+async function expectRecoveryFile(download, path, source, profile) {
+  expect(download.suggestedFilename()).toBe('big-gains-recovery-' + profile + '.json');
+  expect(await download.failure()).toBeNull();
+  expect(await test.step('Download recovery · read file', () => readFile(path))).toEqual(Buffer.from(source));
+}
+
+test('recovery delivery outlives the caller and reuses one URL until identity changes', async ({ page }) => {
+  const corrupt = '\uFEFF{\r\n  "accent": "Café 🏋️",\r\n  "invalid": \u0000  ';
+  await seed(page, { corrupt });
+  await page.evaluate(() => {
+    const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
+    const click = HTMLAnchorElement.prototype.click;
+    const events = window.delivery = [];
+    URL.createObjectURL = blob => { events.push('create'); return create(blob); };
+    URL.revokeObjectURL = url => { events.push('revoke'); revoke(url); };
+    HTMLAnchorElement.prototype.click = function () {
+      if (!this.download.startsWith('big-gains-recovery-')) return click.call(this);
+      events.push('request');
+      // Fault injection only. Forward the real click once after the app's
+      // caller returns, without making a new URL or producing a file.
+      queueMicrotask(() => { events.push('forward'); click.call(this); });
+    };
+  });
+  for (let i = 0; i < 2; i++) {
+    const { download, path } = await downloadFile(page, '#downloadRecoveryData');
+    await expectRecoveryFile(download, path, corrupt, 'jorge');
+  }
+  expect(await page.evaluate(() => window.delivery)).toEqual(['create', 'request', 'forward', 'request', 'forward']);
+  await page.evaluate(() => BigGainsBootGate.beginTransition('auth-sign-out'));
+  await expect(page.locator('#downloadRecoveryData')).toBeHidden();
+  expect(await page.evaluate(() => window.delivery)).toEqual(['create', 'request', 'forward', 'request', 'forward', 'revoke']);
+  expect(await raw(page)).toBe(corrupt);
+});
+
+test('recovery delivery retains exact owner evidence offline after storage becomes unavailable', async ({ page, context }) => {
+  const corrupt = '{"version":5,"profileId":"independent-synthetic","workouts":[{"id":"retain"}],"weights":[]}\n';
+  await seed(page, { corrupt, kind: 'independent' });
+  const key = await page.evaluate(() => {
+    const key = statePersistenceApi.storageKey;
+    localStorage.setItem('big-gains-v2', 'different private profile');
+    const get = Storage.prototype.getItem;
+    Storage.prototype.getItem = function (name) {
+      if (name === key) throw new DOMException('Synthetic read failure', 'SecurityError');
+      return get.call(this, name);
+    };
+    window.restoreRead = () => { Storage.prototype.getItem = get; };
+    return key;
+  });
+  await context.setOffline(true);
+  try {
+    const button = page.getByRole('button', { name: 'Download saved data for recovery' });
+    await button.focus();
+    await expect(button).toBeFocused();
+    const [download] = await Promise.all([page.waitForEvent('download'), button.press('Enter')]);
+    await expectRecoveryFile(download, await download.path(), corrupt, 'independent-synthetic');
+  } finally {
+    await context.setOffline(false);
+    await page.evaluate(() => window.restoreRead());
+  }
+  expect(await page.evaluate(key => [localStorage.getItem(key), localStorage.getItem('big-gains-v2')], key))
+    .toEqual([corrupt, 'different private profile']);
+});
+
+test('recovery delivery survives failed preparation and failed dispatch with a real retry', async ({ page }) => {
+  const corrupt = '{"version":5,"workouts":[';
+  await seed(page, { corrupt });
+  await page.evaluate(() => {
+    const create = URL.createObjectURL, click = HTMLAnchorElement.prototype.click;
+    URL.createObjectURL = () => {
+      URL.createObjectURL = create;
+      throw new Error('Synthetic object URL refusal');
+    };
+    HTMLAnchorElement.prototype.click = function () {
+      HTMLAnchorElement.prototype.click = click;
+      throw new Error('Synthetic dispatch refusal');
+    };
+  });
+  const button = page.locator('#downloadRecoveryData');
+  const status = page.locator('#recoveryDownloadStatus');
+  for (const phase of ['prepare', 'start']) {
+    await button.click();
+    await expect(status).toContainText('could not ' + phase);
+    await expect(status).toContainText('Try again');
+    await expect(button).toBeEnabled();
+    expect(await raw(page)).toBe(corrupt);
+  }
+  const { download, path } = await downloadFile(page, '#downloadRecoveryData');
+  await expectRecoveryFile(download, path, corrupt, 'jorge');
+  await expect(status).toContainText('Check');
+  expect(await raw(page)).toBe(corrupt);
+});
+
+test('recovery delivery of empty retained evidence works when shell initialization fails', async ({ page }) => {
+  await page.route('**/shell-init.js*', route => route.abort());
+  await seed(page, { corrupt: '' });
+  await page.waitForFunction(() => BigGainsRuntimeGate.status().state === 'recovery');
+  await expect(page.locator('.app-shell')).toHaveAttribute('aria-hidden', 'true');
+  const { download, path } = await downloadFile(page, '#downloadRecoveryData');
+  await expectRecoveryFile(download, path, '', 'jorge');
+  expect(await raw(page)).toBe('');
+});
+
+test('valid recovery state keeps normal exact backup and does not offer raw recovery', async ({ page }) => {
+  await seed(page, { corrupt: JSON.stringify({ ...blankState('jorge'), workouts: [completedWorkout()] }) });
+  await expect(page.locator('#downloadRecoveryData')).toHaveCount(0);
+  await page.locator('.bottom-nav [data-view="more"]').click();
+  await page.locator('#openSettings').click();
+  const expected = await page.evaluate(() => JSON.stringify(state, null, 2));
+  const { download, path } = await downloadFile(page, '#exportData');
+  expect(download.suggestedFilename()).toMatch(/^big-gains-backup-\d{4}-\d{2}-\d{2}\.json$/);
+  expect(await download.failure()).toBeNull();
+  expect(await readFile(path)).toEqual(Buffer.from(expected));
+});
+
+test('recovery delivery refuses to substitute a blank when reading fails at startup', async ({ page }) => {
+  const corrupt = '{"private":"original data"}';
+  await page.addInitScript(() => {
+    const get = Storage.prototype.getItem;
+    Storage.prototype.getItem = function (key) {
+      if (key === 'big-gains-v2') throw new DOMException('Synthetic denied read', 'SecurityError');
+      return get.call(this, key);
+    };
+    window.restoreRead = () => { Storage.prototype.getItem = get; };
+  });
+  await seed(page, { corrupt });
+  await expect(page.locator('#bootShellDetail')).toContainText('Check site storage access and reload');
+  await expect(page.locator('#downloadRecoveryData')).toHaveCount(0);
+  await page.evaluate(() => window.restoreRead());
+  expect(await raw(page)).toBe(corrupt);
+});
+
+test('recovery delivery retires the file and button with the cached document writer', async ({ page }) => {
+  await seed(page, { corrupt: 'null' });
+  const { download, path } = await downloadFile(page, '#downloadRecoveryData');
+  await expectRecoveryFile(download, path, 'null', 'jorge');
+  expect(await page.evaluate(() => {
+    const revoke = URL.revokeObjectURL.bind(URL);
+    let released = 0;
+    URL.revokeObjectURL = url => { released++; revoke(url); };
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+    document.querySelector('#downloadRecoveryData').click();
+    return [bigGainsStatePersistence.writerStatus(), released];
+  })).toEqual(['retired', 1]);
+  await expect(page.locator('#downloadRecoveryData')).toBeHidden();
+  expect(await raw(page)).toBe('null');
+});
+
 test('external drift cannot be legitimized by loading again or raw recovery writes', async ({ page }) => {
   await seed(page);
   const result = await page.evaluate(() => {
