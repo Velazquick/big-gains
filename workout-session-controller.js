@@ -317,9 +317,12 @@
 
     function beginCommitted(day, origin, populate, scroll) {
       const previousDay = getSelectedDay();
+      const state = getState();
       completionGeneration++;
-      const success = commitMutation(decisionFields(), () => {
+      const success = commitMutation([[state, 'restTimerEndsAt'], ...decisionFields()], () => {
         const session = begin(day, origin);
+        // A retained deadline without an active owner cannot belong to this session.
+        state.restTimerEndsAt = null;
         populate(session);
       }, 'Workout not saved.', undefined, {
         rollback: () => { setActiveWorkout(null); setSelectedDay(previousDay); }
