@@ -196,10 +196,29 @@ test('Alexa reload with a future deadline resumes from persisted absolute time',
 
 test('Alexa reload with an expired deadline resolves to ready without a frozen display', async ({ page }) => {
   await installAlexaActiveWorkout(page, { restTimerEndsAt: Date.now() - 1000 });
+  // Capture the actual READY transition in the page. Startup checks and trace
+  // transport can outlast its three-second lifetime. Leave the reset running.
+  await page.addInitScript(() => {
+    const watch = new MutationObserver(() => {
+      const card = document.getElementById('timerCard');
+      if (card?.dataset.timerState !== 'ready') return;
+      const status = workoutTimerController.getStatus();
+      window.__alexaExpiredAtBoot = {
+        deadline: status.deadline, lifecycle: status.lifecycle, tickerActive: status.tickerActive,
+        feedbackPending: status.feedbackPending, remaining: status.remainingSeconds,
+        skipDisabled: document.getElementById('timerSkip').disabled,
+        display: document.getElementById('timerDisplay').textContent
+      };
+      watch.disconnect();
+    });
+    watch.observe(document, { subtree: true, attributes: true, attributeFilter: ['data-timer-state'] });
+  });
   await openApp(page);
 
-  const resolved = await timerSnapshot(page);
+  const resolved = await page.evaluate(() => window.__alexaExpiredAtBoot);
   expect(resolved).toMatchObject({ deadline: null, lifecycle: 'ready', tickerActive: false, skipDisabled: true, display: '00:00' });
+  expect(resolved).toMatchObject({ remaining: 0, feedbackPending: true });
+  expect(await timerSnapshot(page)).toMatchObject({ deadline: null, tickerActive: false, skipDisabled: true });
   expect((await readStoredJson(page, STORAGE_KEYS.alexa)).restTimerEndsAt).toBeNull();
 });
 
