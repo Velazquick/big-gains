@@ -387,13 +387,20 @@
         overrideSeconds: nextOverrideSeconds
       })) || defaultRest;
       const exercise = active.exercises?.[exerciseIndex];
+      const previous = state.restTimerEndsAt;
       state.restTimerEndsAt = now() + seconds * 1000;
-      persist();
+      try {
+        if (persist()?.committed !== true) throw new Error('Rest timer was not committed.');
+      } catch {
+        state.restTimerEndsAt = previous;
+        return false;
+      }
+      // The set and this deadline are durable even if the ticker cannot render.
+      idleSeconds = seconds;
+      nextOverrideSeconds = null;
       run();
       const message = element('timerNext');
       if (message && exercise) message.textContent = `${exercise.name} · ${restLabel(seconds)} recovery.`;
-      idleSeconds = seconds;
-      nextOverrideSeconds = null;
       return seconds;
     }
 

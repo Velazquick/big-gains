@@ -71,7 +71,7 @@ function observeSupport({workout=active,action=null,presented=false}={}){
       ?Boolean(sync.sameEntityConflict?.eligible||sync.remoteFastForward?.conflict):undefined;
     window.BigGainsTelemetry?.support?.({
       active_unfinished:Boolean(active&&!active.completedAt),stale,
-      finish_permitted:Boolean(active&&safety.safe&&active.exercises.some(e=>e.sets.some(s=>s.completed))),
+      finish_permitted:Boolean(active&&safety.safe&&!hasPendingEdits(active)&&active.exercises.some(e=>e.sets.some(s=>s.completed))),
       discard_permitted:Boolean(active&&safety.safe),blocker:safety.safe?'none':safety.reason,
       reconciliation:!sync||['comparing','reconciliationInFlight'].some(k=>typeof sync[k]!=='boolean')||!Number.isSafeInteger(sync.pending)?'unknown':sync.reconciliationInFlight||sync.comparing||sync.capturePending?'checking':sync.pending?'pending':sync.lastResult?.blocked||comparison?.parity===false?'blocked':sync.backupVerified===true?'verified':'idle',
       pending_sync:sync?.pending,conflict_open:conflict,program_state:program?.status,
@@ -87,7 +87,9 @@ function renderStaleRecovery(){
   const diagnostic=$('diagnosticStaleRecovery');
   if(diagnostic)diagnostic.textContent=!stale?'No stale session':safety.safe?'Recovery safe':`Recovery blocked: ${safety.reason}`;
   $('cancelWorkout').disabled=!writable;
-  $('finishWorkout').disabled=!writable||!active?.exercises.some(exercise=>exercise.sets.some(set=>set.completed));
+  const pending = hasPendingEdits(active);
+  $('findUnsavedEdit').hidden = !pending;
+  $('finishWorkout').disabled=pending||!writable||!active?.exercises.some(exercise=>exercise.sets.some(set=>set.completed));
   const acknowledged=staleResume?.owner===owner&&now>=staleResume.at&&now-staleResume.at<staleSessionHours*3600000;
   card.hidden=!stale||(acknowledged&&writable);
   observeSupport({presented:!card.hidden});
@@ -96,7 +98,7 @@ function renderStaleRecovery(){
   const day=start.toDateString()===new Date(now).toDateString()?'today':start.toDateString()===yesterday.toDateString()?'yesterday':start.toLocaleDateString();
   $('staleWorkoutContext').textContent=`${displayWorkout(active.type)} started ${day} at ${start.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}.`;
   $('staleWorkoutFinish').hidden=!active.exercises.some(exercise=>exercise.sets.some(set=>set.completed));
-  $('staleWorkoutFinish').disabled=!writable;
+  $('staleWorkoutFinish').disabled=pending||!writable;
   $('staleWorkoutDiscard').disabled=!writable;
   $('staleWorkoutGuard').hidden=writable;
   $('staleWorkoutDiscard').textContent=staleDiscardOwner===owner&&now<cancelArmedUntil?'Tap again to discard':'Discard workout';
@@ -214,7 +216,15 @@ function formatAnalyticsVolume(value,kind=null){return value===null?'—':unitsA
 function estimate1RM(w,r){return analyticsApi.estimate1RM(w,r);}
 function isCompletableSet(exercise,set){return BigGainsWorkoutSessionController.isCompletableSet(exercise,set,exerciseCatalog.measurementFor(exercise));}
 function effectiveExerciseUnit(exercise){return unitsApi.effectiveUnitFor(exercise,state);}
-function formatLoggedFields(exercise,set){const fields=exerciseCatalog.inputFieldsFor(exercise),measurement=exerciseCatalog.measurementFor(exercise),weight=Number(set?.weight)||0;return fields.map(field=>{if(field.name==='weight'){const resistance=measurement?.loadSemantics?.resistanceSemantics;if(resistance==='bodyweight_plus_external')return weight>0?`Bodyweight + ${unitsApi.formatLoad(weight,state)}`:'Bodyweight';if(resistance==='assistance')return `${unitsApi.formatLoad(weight,state)} assistance`;const suffix=measurement?.loadSemantics?.loadBasis==='per_hand'?' per hand':measurement?.loadSemantics?.loadBasis==='per_side'?' per side':'';return unitsApi.formatLoad(weight,state,{suffix});}return `${Number(set?.[field.name])||0}${field.unit?` ${field.unit}`:''}${field.name==='reps'?' reps':''}`;});}
+function formatLoggedField(field,value,measurement){
+  if(field.name!=='weight')return `${value}${field.unit?` ${field.unit}`:''}${field.name==='reps'?' reps':''}`;
+  const {resistanceSemantics,loadBasis}=measurement?.loadSemantics||{};
+  if(resistanceSemantics==='bodyweight_plus_external')return value>0?`Bodyweight + ${unitsApi.formatLoad(value,state)}`:'Bodyweight';
+  if(resistanceSemantics==='assistance')return `${unitsApi.formatLoad(value,state)} assistance`;
+  const suffix=loadBasis==='per_hand'?' per hand':loadBasis==='per_side'?' per side':'';
+  return unitsApi.formatLoad(value,state,{suffix});
+}
+function formatLoggedFields(exercise,set){const measurement=exerciseCatalog.measurementFor(exercise);return exerciseCatalog.inputFieldsFor(exercise).map(field=>formatLoggedField(field,Number(set?.[field.name])||0,measurement));}
 function formatLoggedSet(exercise,set){const fields=exerciseCatalog.inputFieldsFor(exercise),values=formatLoggedFields(exercise,set),repsIndex=fields.findIndex(field=>field.name==='reps');if(repsIndex>=0){const reps=Number(set?.reps)||0,other=values.filter((_,index)=>index!==repsIndex);return `${other.join(' · ')||'Bodyweight'} × ${reps}`;}return values.join(' · ');}
 function formatLoggedLoad(exercise,set){const measurement=exerciseCatalog.measurementFor(exercise);if(measurement?.loadSemantics?.resistanceSemantics==='bodyweight_only')return 'Bodyweight';return formatLoggedFields(exercise,set)[0]||'Recorded';}
 function fmtWorkoutContext(iso){return new Intl.DateTimeFormat('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}).format(new Date(iso));}
@@ -257,7 +267,7 @@ function openLibraryExercisePicker({fromTrain=false}={}){
       if(owner?!sameOwner():Boolean(active))return;
       const definition=exerciseCatalog.getById(canonicalId);
       if(!definition)return;
-      workoutSessionController.addExercise(definition.id,{scroll:!owner});
+      if(!workoutSessionController.addExercise(definition.id,{scroll:!owner}))return;
       window.bigGainsViewShell?.showView('train',{scroll:!owner});
       if(owner)window.bigGainsTrainPosition?.requestRestore();
     }
@@ -266,8 +276,8 @@ function openLibraryExercisePicker({fromTrain=false}={}){
 function closestSwapIds(currentExerciseId,excludedExerciseIds=[]){return BigGainsExercisePicker.closestAlternatives({catalog:exerciseCatalog,currentExerciseId,excludedExerciseIds}).map(exercise=>exercise.canonicalId);}
 function openActiveExerciseSwap(index){
   const exercise=active?.exercises?.[index];if(!exercise)return false;
-  const owner={namespace:ACCOUNT.storageNamespace,workoutId:active.id,exerciseId:exercise.id,index,sets:JSON.stringify(exercise.sets)};
-  const sameOwner=()=>owner.namespace===ACCOUNT.storageNamespace&&owner.workoutId===active?.id
+  const owner={namespace:ACCOUNT.storageNamespace,workout:active,exercise,workoutId:active.id,exerciseId:exercise.id,index,sets:JSON.stringify(exercise.sets)};
+  const sameOwner=()=>owner.namespace===ACCOUNT.storageNamespace&&owner.workout===active&&owner.workoutId===active?.id&&active.exercises[index]===owner.exercise
     &&active?.exercises?.[owner.index]?.id===owner.exerciseId&&JSON.stringify(active.exercises[owner.index].sets)===owner.sets;
   const excluded=active.exercises.filter((_,itemIndex)=>itemIndex!==index).map(item=>item.id);
   return exercisePicker.open({
@@ -290,41 +300,131 @@ function openActiveExerciseSwap(index){
 }
 function lastPerformance(exerciseId){return analyticsApi.previousPerformance(state.workouts,exerciseId,analyticsOptions());}
 function renderActiveSession(scroll=true){if(!active)return;selectedDay=active.type;$('activePanel').classList.remove('hidden');$('cancelWorkout').classList.remove('hidden');$('cancelWorkout').textContent='Cancel';$('activeWorkoutTitle').textContent=displayWorkout(active.type);if($('activeWorkoutMeta'))$('activeWorkoutMeta').textContent=`${active.exercises.length} movement${active.exercises.length===1?'':'s'} · In progress`;if($('firstWorkoutGuidance'))$('firstWorkoutGuidance').hidden=!(state.onboarding&&state.workouts.length===0);clearInterval(workoutTicker);workoutTicker=setInterval(renderWorkoutClock,1000);renderWorkoutClock();renderActive();renderLibrary();timerController.renderPreferences();timerController.reconcile();if(scroll)window.bigGainsTrainPosition?.requestRestore({fallback:true});}
-function renderCompletion(workout){
-  if(!workout)return false;
-  const background=completionReceipt?.background||[document.querySelector('main'),$('top'),document.querySelector('.bottom-nav')].filter(Boolean).map(element=>({element,inert:element.inert}));
-  completionReceipt={workoutId:workout.id,workout,background};
-  const receipt=$('workoutCompletion'),detail=$('completionDetail');
+function recordedReceiptNumber(value){
+  if(typeof value!=='number'&&(typeof value!=='string'||!value.trim()))return null;
+  const number=Number(value);
+  return Number.isFinite(number)&&number>=0?number:null;
+}
+function recordedReceiptField(source,field){
+  const raw=field.name==='duration'?source.duration??source.durationSeconds:source[field.name];
+  const value=recordedReceiptNumber(raw);
+  return value===0&&!field.mayBeZero?null:value;
+}
+function formatHistoricalSet(exercise,set){
+  const measurement=exerciseCatalog.measurementFor(exercise);
+  const fields=exerciseCatalog.inputFieldsFor(exercise);
+  const reps=fields.find(field=>field.name==='reps');
+  const measurements=fields.filter(field=>field!==reps).map(field=>{
+    const value=recordedReceiptField(set,field);
+    return {field,value};
+  });
+  const values=measurements.map(({field,value})=>value===null
+    ?`${({weight:'Load',distance:'Distance',duration:'Duration'})[field.name]} not recorded`
+    :formatLoggedField(field,value,measurement));
+  const additionalValues=['distance','duration'].filter(name=>!fields.some(field=>field.name===name)).flatMap(name=>{
+    const value=recordedReceiptField(set,{name});
+    if(value===null)return [];
+    if(name==='duration'&&set.duration==null)return [`Duration ${value} sec`];
+    return [`${name==='distance'?'Distance':'Duration'} ${value} (unit unavailable)`];
+  });
+  if(!measurement){
+    // Keep the entered facts for unresolvable names without assigning a catalog model.
+    const load=recordedReceiptNumber(set.weight),repetitions=recordedReceiptField(set,reps);
+    const entered=[
+      ...(load===null?[]:[unitsApi.formatLoad(load,state)]),
+      ...(repetitions===null?[]:[`${repetitions} reps`]),
+      ...additionalValues
+    ];
+    return entered.join(' · ')||'Set measurements not recorded.';
+  }
+  if(reps){
+    const value=recordedReceiptField(set,reps);
+    if(!values.length)values.push('Bodyweight');
+    if(value!==null&&measurements.every(item=>item.value!==null))values[values.length-1]+=` × ${value}`;
+    else values.push(value===null?'Reps not recorded':`${value} reps`);
+  }
+  return [...values,...additionalValues].join(' · ');
+}
+function historicalReceiptDuration(workout){
+  const stored=recordedReceiptNumber(workout.durationSeconds);
+  if(stored>0)return Math.round(stored);
+  // Retrospective duration is optional and stored as zero when left blank.
+  const start=workout.startedAt==null?NaN:new Date(workout.startedAt).getTime();
+  const end=new Date(workout.completedAt).getTime();
+  return end>start?Math.floor((end-start)/1000):null;
+}
+function historicalReceiptMetrics(workout){
+  let limited=false;
+  // Keep exercise and set indexes intact for the record-event source references.
+  const sessions=state.workouts.map(session=>{
+    const exercises=session.exercises.map(exercise=>{
+      const measurement=exerciseCatalog.measurementFor(exercise);
+      const fields=exerciseCatalog.inputFieldsFor(exercise);
+      const sets=exercise.sets.map(set=>{
+        if(!set.completed||set.warmup)return set;
+        if(measurement&&fields.every(field=>recordedReceiptField(set,field)!==null))return set;
+        if(session===workout)limited=true;
+        return {...set,completed:false};
+      });
+      return {...exercise,sets};
+    });
+    return {...session,exercises};
+  });
+  const index=state.workouts.indexOf(workout);
+  return {
+    limited,
+    workloadWorkout:sessions[index],
+    events:derivePersonalRecords(sessions).workoutRecordEvents?.[workout.id]||[]
+  };
+}
+function renderReceiptContents(workout,{historical=false}={}){
+  const detail=$('completionDetail');
   // Establish a usable saved-state presentation before any enhanced formatting.
+  $('completionHeadingLabel').textContent=historical?'Completed workout':'Your workout receipt';
+  $('workoutCompletionTitle').textContent=historical?'WORKOUT RECEIPT':'WORKOUT COMPLETE';
   $('completionWorkoutType').textContent=workout.type||'Workout';
   $('completionDate').textContent='';
+  $('completionDate').removeAttribute('datetime');
   $('completionReceiptCopy').textContent='Saved on this device';
+  $('completionReceiptCopy').hidden=historical;
+  $('completionHistoryBack').hidden=!historical;
+  $('completionReview').hidden=historical;
+  $('completionDone').textContent=historical?'Back to workout details':'Done';
   $('completionPrCopy').hidden=true;
+  $('completionWorkloadNote').hidden=true;
   detail.hidden=true;
   $('completionExercisesList').replaceChildren();
   $('completionWorkoutNote').replaceChildren();
   try{
-    const summary=analyticsApi.workoutSummary(workout,analyticsOptions());
-    const events=derivePersonalRecords().workoutRecordEvents?.[workout.id]||[];
-    const seconds=summary.durationSeconds,hours=Math.floor(seconds/3600);
+    const {limited,workloadWorkout,events}=historical?historicalReceiptMetrics(workout):{
+      limited:false,workloadWorkout:workout,events:derivePersonalRecords().workoutRecordEvents?.[workout.id]||[]
+    };
+    const exercisesInWorkout=workout.exercises||[];
+    const completedSets=exercisesInWorkout.flatMap(exercise=>(exercise.sets||[]).filter(set=>set.completed===true));
+    const warmups=completedSets.filter(set=>set.warmup===true).length;
+    const seconds=historical?historicalReceiptDuration(workout):analyticsApi.durationSeconds(workout);
+    const hours=Math.floor(seconds/3600);
     $('completionWorkoutType').textContent=completionWorkoutLabel(workout.type);
     $('completionDate').textContent=fmtWorkoutContext(workout.completedAt);
     $('completionDate').dateTime=workout.completedAt;
-    $('completionDuration').textContent=hours?`${hours}:${String(Math.floor(seconds%3600/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`:fmtTime(seconds);
-    $('completionExercises').textContent=String((workout.exercises||[]).length);
-    $('completionWorkingSets').textContent=String(summary.workingSetCount);
-    $('completionWarmups').textContent=String((workout.exercises||[]).reduce((count,exercise)=>count+(exercise.sets||[]).filter(set=>set.completed&&set.warmup===true).length,0));
+    $('completionDuration').textContent=seconds===null?'Not recorded':hours?`${hours}:${String(Math.floor(seconds%3600/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`:fmtTime(seconds);
+    $('completionDuration').classList.toggle('is-unavailable',seconds===null);
+    $('completionExercises').textContent=String(exercisesInWorkout.length);
+    $('completionWorkingSets').textContent=String(completedSets.length-warmups);
+    $('completionWarmups').textContent=String(warmups);
     // This existing renderer keeps external, indicated and modeled workloads separate.
-    $('completionVolume').innerHTML=progressApi.workloadFamiliesMarkup([workout]);
+    $('completionVolume').innerHTML=progressApi.workloadFamiliesMarkup([workloadWorkout]);
+    $('completionWorkloadNote').hidden=!limited;
     $('completionPrCount').textContent=String(events.length);
     $('completionPrCopy').textContent=events.length?`${events.length} new record${events.length===1?'':'s'}.`:'';
-    $('completionPrCopy').hidden=!events.length;
+    $('completionPrCopy').hidden=historical||!events.length;
     const node=(tag,className,text)=>{const element=document.createElement(tag);element.className=className;if(text!==undefined)element.textContent=String(text);return element;};
     const appendNote=(container,label,text)=>{if(!text)return;const note=node('div','completion-note');note.append(node('span','label',label),node('p','',text));container.append(note);};
     appendNote($('completionWorkoutNote'),'Workout note',workout.note);
     const exercises=document.createDocumentFragment();
-    (workout.exercises||[]).forEach((exercise,exerciseIndex)=>{
+    exercisesInWorkout.forEach((exercise,exerciseIndex)=>{
       const card=node('article','completion-exercise');
+      card.dataset.exerciseId=exercise.definitionId||exercise.id;
       const heading=node('header','completion-exercise-head');
       heading.append(node('span','completion-order',String(exerciseIndex+1).padStart(2,'0')),node('h3','',exercise.name));
       card.append(heading);
@@ -335,7 +435,7 @@ function renderCompletion(workout){
       (exercise.sets||[]).forEach((set,setIndex)=>{
         if(!set.completed)return;
         const label=set.warmup===true?`Warm-up ${++warmupIndex}`:`Working ${++workingIndex}`;
-        const value=formatLoggedSet(exercise,set);
+        const value=historical?formatHistoricalSet(exercise,set):formatLoggedSet(exercise,set);
         const row=node('li',`completion-set${set.warmup===true?' is-warmup':''}`);
         row.append(node('span','completion-set-label',label),node('strong','completion-set-value',value));
         const badges=node('span','completion-set-badges');
@@ -343,18 +443,25 @@ function renderCompletion(workout){
         if(badges.childElementCount)row.append(badges);
         sets.append(row);
       });
-      card.append(sets);
+      card.append(sets.childElementCount?sets:node('p','completion-exercise-meta','No completed sets recorded.'));
       appendNote(card,'Exercise note',exercise.note);
       exercises.append(card);
     });
-    $('completionExercisesList').replaceChildren(exercises);
+    $('completionExercisesList').replaceChildren(exercisesInWorkout.length?exercises:node('p','completion-exercise-meta','No exercises were recorded for this workout.'));
     detail.hidden=false;
   }catch(error){
-    // Presentation must never roll back or obscure the already committed workout.
     $('completionPrCopy').hidden=true;
-    $('completionReceiptCopy').textContent='Saved on this device. Full details are available in History.';
-    console.warn('Workout saved; enhanced receipt could not render.',error);
+    $('completionReceiptCopy').hidden=false;
+    $('completionReceiptCopy').textContent=historical?'Receipt details are unavailable.':'Saved on this device. Full details are available in History.';
+    console.warn('Workout receipt details could not render.',error);
   }
+}
+function renderCompletion(workout){
+  if(!workout)return false;
+  const background=completionReceipt?.background||[document.querySelector('main'),$('top'),document.querySelector('.bottom-nav')].filter(Boolean).map(element=>({element,inert:element.inert}));
+  completionReceipt={workoutId:workout.id,workout,background};
+  const receipt=$('workoutCompletion');
+  renderReceiptContents(workout);
   // Let the normal workout-mode shell finish its own teardown first.
   window.bigGainsViewShell?.showView('today',{instant:true,scroll:false,workout:false});
   document.body.classList.add('workout-completion-open');
@@ -377,6 +484,37 @@ function dismissCompletion(){
   return true;
 }
 function reviewCompletedWorkout(){if(!completionReceipt)return false;window.bigGainsViewShell?.showView('progress',{workout:false,historyView:'list'});openHistory(completionReceipt.workoutId,'list');return true;}
+function openHistoryReceipt(){
+  const history=$('historyDialog'),dialog=$('historyReceiptDialog');
+  if(!history.open||dialog.open)return false;
+  const workout=state.workouts.find(item=>item.id===history.dataset.workoutId);
+  if(!workout)return false;
+  const receipt=$('workoutCompletion');
+  if(completionReceipt)completionReceipt.scrollTop=receipt.scrollTop;
+  renderReceiptContents(workout,{historical:true});
+  dialog.append(receipt);
+  receipt.classList.remove('hidden');
+  dialog.showModal();
+  document.body.classList.add('history-receipt-open');
+  receipt.scrollTop=0;
+  $('workoutCompletionTitle').focus({preventScroll:true});
+  return true;
+}
+function closeHistoryReceipt(){
+  const dialog=$('historyReceiptDialog');
+  if(!dialog.open)return false;
+  dialog.close();
+  document.body.classList.remove('history-receipt-open');
+  const receipt=$('workoutCompletion');
+  receipt.classList.toggle('hidden',!completionReceipt);
+  dialog.before(receipt);
+  if(completionReceipt){
+    renderReceiptContents(completionReceipt.workout);
+    receipt.scrollTop=completionReceipt.scrollTop;
+  }
+  $('viewHistoryReceipt').focus({preventScroll:true});
+  return true;
+}
 
 function updateOnboarding(status,lastStage){
   if(!state.onboarding)return false;
@@ -387,8 +525,135 @@ function updateOnboarding(status,lastStage){
   return true;
 }
 function renderFirstRunOnboarding(){const panel=$('firstRunOnboarding');if(!panel)return;const visible=state.onboarding?.status==='in_progress',wasHidden=panel.hidden;panel.hidden=!visible;document.body.classList.toggle('first-run-open',visible);if(visible&&wasHidden)requestAnimationFrame(()=>$('firstRunTitle')?.focus({preventScroll:true}));}
-function startBlankWorkout(){window.bigGainsViewShell?.showView('train',{workout:false});if(!active)workoutSessionController.start(selectedDay,{loadRoutine:false,scroll:true});else workoutSessionController.resume(true);const owner=active,ownerId=active?.id;window.setTimeout(()=>{if(active===owner&&active?.id===ownerId)openLibraryExercisePicker();},80);}
+function startBlankWorkout(){window.bigGainsViewShell?.showView('train',{workout:false});if(!active)workoutSessionController.start(selectedDay,{loadRoutine:false,scroll:true});else workoutSessionController.resume(true);const owner=active,ownerId=active?.id;window.setTimeout(()=>{if(owner&&active===owner&&active.id===ownerId)openLibraryExercisePicker();},80);}
+// Uncommitted text belongs to the editor only. Never copy it into a profile,
+// an export, a receipt, or a later incidental save.
+const editDrafts = new Set();
+function hasPendingEdits(workout) {
+  return !!workout && [...editDrafts].some(draft => draft.owner === workout);
+}
+
+function editTarget(input) {
+  const { ei, si, field, sessionNote, savedCue } = input.dataset;
+  const index = Number(ei ?? sessionNote ?? savedCue);
+  const exercise = active?.exercises?.[index];
+  if (!exercise) return null;
+  const set = field ? exercise.sets[Number(si)] : null;
+  if (field && !set) return null;
+  const name = field || (sessionNote !== undefined ? 'note' : 'cue');
+  const value = set ? set[name] : name === 'note' ? exercise.note : state.exercisePreferences[exercise.id]?.cue;
+  const unit = name === 'weight' ? effectiveExerciseUnit(exercise) : null;
+  const accepted = unit ? unitsApi.inputValue(value, state, { unit }) : value;
+  return { owner: active, exercise, set, index, setIndex: Number(si), name, value, unit, accepted: String(accepted ?? '') };
+}
+
+function matchesEdit(draft, target) {
+  return target && draft.owner === target.owner && draft.exercise === target.exercise
+    && draft.set === target.set && draft.name === target.name;
+}
+
+function saveWorkoutInput(target, text) {
+  const { index, setIndex, name, unit } = target;
+  const updateExercise = workoutSessionController.updateExercise;
+  if (name === 'note') return notesApi.saveSessionNote({ index, value: text, updateExercise });
+  if (name === 'cue') return notesApi.saveCue({ index, value: text, updateExercise });
+  const value = unit && text !== '' ? unitsApi.toCanonicalPounds(text, unit) : text;
+  return value !== null && workoutSessionController.updateSet(index, setIndex, name, value);
+}
+
+function editDraftLabel(draft) {
+  const status = draft.invalid ? 'Incomplete number' : 'Unsaved ' + draft.name;
+  return status + ' · Saved ' + (draft.accepted || 'blank') + (draft.unit ? ' ' + draft.unit : '');
+}
+
+function showEditDraft(input, draft) {
+  input.setAttribute('aria-invalid', 'true');
+  const row = input.closest('.set-line') || input.closest('label');
+  const panel = document.createElement('div');
+  panel.dataset.editDraft = draft.name;
+  panel.setAttribute('role', 'group');
+  panel.setAttribute('aria-label', 'Unsaved ' + (input.getAttribute('aria-label') || draft.name));
+  const label = document.createElement('span');
+  label.textContent = editDraftLabel(draft);
+  draft.label = label;
+  const retry = document.createElement('button'), restore = document.createElement('button');
+  retry.type = restore.type = 'button';
+  retry.className = 'primary compact';
+  restore.className = 'ghost compact';
+  retry.dataset.retryEdit = '';
+  restore.dataset.restoreEdit = '';
+  retry.textContent = 'Retry save';
+  restore.textContent = 'Restore';
+  panel.append(label, retry, restore);
+  if (row.tagName === 'LABEL') row.after(panel);
+  else row.append(panel);
+  panel.addEventListener('click', event => {
+    event.stopPropagation();
+    if (![retry, restore].includes(event.target) || !editDrafts.has(draft) || !input.isConnected) return;
+    const target = editTarget(input);
+    if (!matchesEdit(draft, target)) return;
+    if (event.target === retry) {
+      if (target.unit !== draft.unit || !Object.is(target.value, draft.value)) {
+        $('setSaveFeedback').textContent = 'Saved value changed. Restore the current value before editing.';
+        return;
+      }
+      if (input.validity.badInput || draft.invalid) {
+        $('setSaveFeedback').textContent = 'Enter a complete number or restore the saved value.';
+        input.focus({ preventScroll: true });
+        return;
+      }
+      if (!saveWorkoutInput(target, draft.text)) return;
+    } else {
+      input.value = target.accepted;
+      $('setSaveFeedback').textContent = '';
+    }
+    editDrafts.delete(draft);
+    input.removeAttribute('aria-invalid');
+    panel.remove();
+    input.focus({ preventScroll: true });
+    renderStaleRecovery();
+  });
+}
+
+function editWorkoutInput(input) {
+  const target = editTarget(input);
+  if (!target) return;
+  const draft = [...editDrafts].find(item => matchesEdit(item, target));
+  if (draft) {
+    draft.text = input.value;
+    draft.invalid = input.validity.badInput;
+    draft.label.textContent = editDraftLabel(draft);
+    return;
+  }
+  // Native number controls expose unfinished numbers as an empty string.
+  // Keep the unresolved flag across redraws so Retry cannot clear the saved value.
+  const invalid = input.validity.badInput;
+  if (!invalid && saveWorkoutInput(target, input.value)) return;
+  const pending = { ...target, text: input.value, invalid };
+  editDrafts.add(pending);
+  showEditDraft(input, pending);
+  renderStaleRecovery();
+}
+
+function restoreEditControls() {
+  const box = $('activeExercises');
+  disarmWorkoutConfirmations();
+  box.inert = false;
+  for (const draft of editDrafts) {
+    if (draft.owner !== active) { editDrafts.delete(draft); continue; }
+    const input = [...box.querySelectorAll('input[data-field],textarea[data-saved-cue],textarea[data-session-note]')]
+      .find(control => matchesEdit(draft, editTarget(control)));
+    if (!input) continue;
+    input.value = draft.text;
+    const details = input.closest('details');
+    if (details) details.open = true;
+    showEditDraft(input, draft);
+  }
+}
+
 const workoutSessionController=BigGainsWorkoutSessionController.create({
+  hasPendingEdits,
+  applyGuidance:exercise=>goalsTrainGuidance.useForToday(exercise),
   getState:()=>state,
   getActiveWorkout:()=>active,
   canResolveSession:()=>staleRecoveryWritable(),
@@ -409,7 +674,19 @@ const workoutSessionController=BigGainsWorkoutSessionController.create({
   deactivateTimer:()=>timerController.deactivate(),
   clearWorkoutTicker:()=>clearInterval(workoutTicker),
   setPetState:setWorkoutPetState,
-  onRuntimeCleared:({hideActive})=>{window.bigGainsTrainPosition?.clear();if(hideActive)$('activePanel').classList.add('hidden');$('cancelWorkout').classList.add('hidden');$('cancelWorkout').textContent='Cancel';cancelArmedUntil=0;setRemovalArmed=null;clearTimeout(setRemovalTimer);},
+  onRuntimeCleared:({hideActive})=>{editDrafts.clear();$('setSaveFeedback').textContent='';window.bigGainsTrainPosition?.clear();if(hideActive)$('activePanel').classList.add('hidden');$('cancelWorkout').classList.add('hidden');$('cancelWorkout').textContent='Cancel';cancelArmedUntil=0;setRemovalArmed=null;clearTimeout(setRemovalTimer);},
+  onSetFeedback:(message,{checkControls=false}={})=>{
+    $('setSaveFeedback').textContent=message;
+    const startError=$('workoutStartError');
+    startError.hidden=!!active||!message;
+    if(!startError.hidden)startError.querySelector('span').textContent=message;
+    if(checkControls){
+      // A stale row index after a committed removal could target a different set.
+      $('activeExercises').inert=true;
+      for(const button of $('activeExercises').querySelectorAll('button'))button.disabled=true;
+    }
+    if(message)renderStaleRecovery();
+  },
   onPersistenceFailed:()=>{$('heroNote').textContent='This action was not saved. Your workout is still here. Check device storage and try again.';},
   renderActiveSession,
   renderLoadedSession:scroll=>{renderActive();renderLibrary();if(scroll)window.bigGainsTrainPosition?.requestRestore({fallback:true});},
@@ -421,7 +698,7 @@ const workoutSessionController=BigGainsWorkoutSessionController.create({
   startRestTimer:exerciseIndex=>timerController.start(exerciseIndex),
   scheduleAfterCompletion:callback=>requestAnimationFrame(callback),
   advanceProgramSequence:({activeWorkout,completedAt})=>activeWorkout?.programOrigin?BigGainsProgramOrigin.advanceCaptureForCompletion({capture:state.programCapture,programOrigin:activeWorkout.programOrigin,workoutId:activeWorkout.id,accountId:ACCOUNT.accountId,profileId:PROFILE.id,catalog:exerciseCatalog,completedAt}):null,
-  onCompletionAdvanced:({nextIndex})=>{const owner=active,ownerId=active?.id,next=active?.exercises?.[nextIndex];if(next)window.bigGainsTrainPosition?.capture(next.id,next.sets.find(set=>!set.completed)?.id||null);if(nextIndex>=0&&!matchMedia('(prefers-reduced-motion: reduce)').matches)requestAnimationFrame(()=>{if(active===owner&&active?.id===ownerId&&active?.exercises?.[nextIndex]===next)document.querySelectorAll('#activeExercises .active-exercise')[nextIndex]?.scrollIntoView({behavior:'smooth',block:'nearest'});});},
+  onCompletionAdvanced:({nextIndex},isCurrent)=>{const owner=active,ownerId=active?.id,next=active?.exercises?.[nextIndex];if(next)window.bigGainsTrainPosition?.capture(next.id,next.sets.find(set=>!set.completed)?.id||null);if(nextIndex>=0&&!matchMedia('(prefers-reduced-motion: reduce)').matches)requestAnimationFrame(()=>{if(isCurrent()&&active===owner&&active?.id===ownerId&&active?.exercises?.[nextIndex]===next)document.querySelectorAll('#activeExercises .active-exercise')[nextIndex]?.scrollIntoView({behavior:'smooth',block:'nearest'});});},
   onCompleted:({workout,newPRs})=>{if(staleSessionCondition({...workout,completedAt:null}))observeSupport({workout,action:'finish'});try{updateOnboarding('completed','first_success');}catch(error){console.warn('Workout saved; onboarding could not finish.',error);}$('heroNote').textContent=`Workout saved${newPRs?` · ${newPRs} new record${newPRs===1?'':'s'}`:''}.`;renderAll();renderCompletion(workout);},
   onDiscarded:()=>{if(staleClearedWorkout)observeSupport({workout:staleClearedWorkout,action:'discard'});staleClearedWorkout=null;renderHero();renderLibrary();$('workoutPanel').scrollIntoView({behavior:'smooth'});}
 });
@@ -430,18 +707,24 @@ window.bigGainsTrainPosition=BigGainsTrainPosition.create({getContext:()=>window
 function showActive(scroll=true){return workoutSessionController.resume(scroll,{enterMode:false});}
 function startWorkout(day=selectedDay,load=true){return workoutSessionController.start(day,{loadRoutine:load,scroll:true});}
 function addExercise(id,scroll=true){return workoutSessionController.addExercise(id,{scroll});}
-function loadRoutine(day=selectedDay,scroll=true){if(active&&active.type===day&&active.exercises.length===0&&workoutSessionController.repairEmpty(active,{scroll}))return active;return workoutSessionController.loadRoutine(day,{scroll});}
+function loadRoutine(day = selectedDay, scroll = true) {
+  if (active && active.type === day && active.exercises.length === 0) {
+    // A refused repair must not fall through into a second write.
+    return workoutSessionController.repairEmpty(active, { scroll }) ? active : null;
+  }
+  return workoutSessionController.loadRoutine(day, { scroll });
+}
 function renderWorkoutClock(){renderStaleRecovery();if(active)$('workoutClock').textContent=fmtTime((Date.now()-new Date(active.startedAt))/1000);}
 function stepper(field,ei,si,value,step,options){return workoutControlsApi.renderStepper(field,ei,si,value,step,options);}
 function unitStepper(field,exerciseIndex,setIndex,value,step,options={}){if(field!=='weight')return stepper(field,exerciseIndex,setIndex,value,step,options);const unit=effectiveExerciseUnit(active?.exercises?.[exerciseIndex]);return stepper(field,exerciseIndex,setIndex,unitsApi.inputValue(value,state,{unit}),unitsApi.inputStep(step,state,{unit}),{...options,unit,adjustStep:step});}
 function performanceDeltaForDisplay(current,previous){const result=analyticsApi.performanceDelta(current,previous,analyticsOptions());if(result?.improvement?.kind!=='weight')return result;return {...result,improvement:{...result.improvement,label:`+${unitsApi.formatLoad(result.improvement.value,state,{unit:effectiveExerciseUnit(current)})}`}};}
-function renderActive(){const result=workoutControlsApi.renderActive({activeWorkout:active,box:$('activeExercises'),finishButton:$('finishWorkout'),summaryBox:$('workoutSummary'),lastPerformance,performanceDelta:performanceDeltaForDisplay,estimate1RM,escapeHtml,stepper:unitStepper,loadModeFor:exerciseCatalog.loadModeFor,inputFieldsFor:exerciseCatalog.inputFieldsFor,setSummaryFor:exercise=>analyticsApi.setSummary(exercise,analyticsOptions()),unitFor:effectiveExerciseUnit,supportsWarmup:exercise=>['load_reps','assistance_reps'].includes(exerciseCatalog.measurementFor(exercise)?.trackingModel),formatLoad:(value,exercise)=>unitsApi.formatLoad(value,state,{unit:effectiveExerciseUnit(exercise)}),formatWorkload:(value,kind,exercise)=>unitsApi.formatWorkload(value,state,{kind,unit:effectiveExerciseUnit(exercise)}),guidanceMarkupFor:exercise=>goalsTrainGuidance.render(exercise,escapeHtml,effectiveExerciseUnit(exercise))});notesApi.renderActiveNotes({activeWorkout:active,box:$('activeExercises'),state,defaultRest:DEFAULT_REST,escapeHtml});progressApi.afterActiveRender({activeWorkout:active});window.bigGainsTrainPosition?.afterRender();renderStaleRecovery();return result;}
+function renderActive(){const result=workoutControlsApi.renderActive({activeWorkout:active,box:$('activeExercises'),finishButton:$('finishWorkout'),summaryBox:$('workoutSummary'),lastPerformance,performanceDelta:performanceDeltaForDisplay,estimate1RM,escapeHtml,stepper:unitStepper,loadModeFor:exerciseCatalog.loadModeFor,inputFieldsFor:exerciseCatalog.inputFieldsFor,setSummaryFor:exercise=>analyticsApi.setSummary(exercise,analyticsOptions()),unitFor:effectiveExerciseUnit,supportsWarmup:exercise=>['load_reps','assistance_reps'].includes(exerciseCatalog.measurementFor(exercise)?.trackingModel),formatLoad:(value,exercise)=>unitsApi.formatLoad(value,state,{unit:effectiveExerciseUnit(exercise)}),formatWorkload:(value,kind,exercise)=>unitsApi.formatWorkload(value,state,{kind,unit:effectiveExerciseUnit(exercise)}),guidanceMarkupFor:exercise=>goalsTrainGuidance.render(exercise,escapeHtml,effectiveExerciseUnit(exercise))});notesApi.renderActiveNotes({activeWorkout:active,box:$('activeExercises'),state,defaultRest:DEFAULT_REST,escapeHtml});restoreEditControls();progressApi.afterActiveRender({activeWorkout:active});window.bigGainsTrainPosition?.afterRender();renderStaleRecovery();return result;}
 function startRestTimer(exerciseIndex){return timerController.start(exerciseIndex);}
 function acknowledgeTimerReady(){return timerController.acknowledgeReady();}
 function discardWorkout(){return workoutSessionController.discard();}
 function finishWorkout(){return workoutSessionController.complete();}
 function historyProgramOriginLabel(workout){const origin=BigGainsProgramOrigin.normalize(workout?.programOrigin,{accountId:ACCOUNT.accountId,profileId:PROFILE.id});if(!origin)return '';const capture=BigGainsProgramModel.normalizeCapture(state.programCapture,{accountId:ACCOUNT.accountId,profileId:PROFILE.id,catalog:exerciseCatalog}),program=capture.programVersions.find(version=>version.programVersionId===origin.programVersionId),routine=capture.routineVersions.find(version=>version.routineVersionId===origin.routineVersionId);return `${program?.name||'Program session'}${program?.versionNumber?` v${program.versionNumber}`:''} · ${routine?.label||'Pinned Routine'} · Cycle ${origin.cycleNumber} · Slot ${origin.slotIndex+1}`;}
-function renderHistory(){const box=$('history');if(!state.workouts.length){box.className='history-list empty';box.textContent='Your completed workouts will appear here.';return;}const recordCounts=derivePersonalRecords().workoutRecordCounts;box.className='history-list';box.innerHTML=state.workouts.slice(0,20).map(w=>{const recordCount=Number(recordCounts[w.id]||0);return `<button type="button" class="history-item" data-history-id="${w.id}"><div><strong>${escapeHtml(completionWorkoutLabel(w.type))}</strong><small>${fmtDate(w.completedAt)} · ${(w.exercises||[]).flatMap(e=>e.sets||[]).length} sets · ${fmtTime(w.durationSeconds||0)}</small>${w.entryMethod==='retrospective'?'<span class="entered-later">Entered later</span>':''}<div class="history-open">View full workout →</div></div><div class="history-meta"><strong>${formatAnalyticsVolume(volumeForWorkout(w))}</strong><small>${(w.exercises||[]).length} exercises${recordCount?` · ${recordCount} record${recordCount===1?'':'s'}`:''}</small></div></button>`;}).join('');}
+function renderHistory(){const box=$('history');if(!state.workouts.length){box.className='history-list empty';box.textContent='Your completed workouts will appear here.';return;}const recordCounts=derivePersonalRecords().workoutRecordCounts;box.className='history-list';box.innerHTML=state.workouts.slice(0,20).map(w=>{const recordCount=Number(recordCounts[w.id]||0);return `<button type="button" class="history-item" data-history-id="${w.id}"><div><strong>${escapeHtml(completionWorkoutLabel(w.type))}</strong><small>${fmtDate(w.completedAt)} · ${(w.exercises||[]).flatMap(e=>e.sets||[]).length} sets · ${fmtTime(analyticsApi.durationSeconds(w))}</small>${w.entryMethod==='retrospective'?'<span class="entered-later">Entered later</span>':''}<div class="history-open">View full workout →</div></div><div class="history-meta"><strong>${formatAnalyticsVolume(volumeForWorkout(w))}</strong><small>${(w.exercises||[]).length} exercises${recordCount?` · ${recordCount} record${recordCount===1?'':'s'}`:''}</small></div></button>`;}).join('');}
 function calendarWorkoutsByDay(){return state.workouts.reduce((days,workout)=>{const key=localDateKey(workout.completedAt);(days[key]||(days[key]=[])).push(workout);return days;},{});}
 function renderCalendar(){if(!$('trainingCalendar'))return;const byDay=calendarWorkoutsByDay(),year=calendarMonth.getFullYear(),month=calendarMonth.getMonth(),first=new Date(year,month,1),gridStart=new Date(year,month,1-first.getDay()),todayKey=localDateKey(new Date()),monthLabel=new Intl.DateTimeFormat('en-US',{month:'long',year:'numeric'}).format(first);$('calendarMonthHeading').textContent=monthLabel;$('logRetrospectiveWorkout').hidden=calendarSelectedKey>todayKey;$('trainingCalendar').innerHTML=Array.from({length:42},(_,index)=>{const date=new Date(gridStart);date.setDate(gridStart.getDate()+index);const key=localDateKey(date),workouts=byDay[key]||[],label=new Intl.DateTimeFormat('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'}).format(date);return `<button type="button" class="calendar-date${date.getMonth()!==month?' other-month':''}" role="gridcell" data-calendar-date="${key}" aria-label="${escapeHtml(label)}${workouts.length?`, ${workouts.length} workout${workouts.length===1?'':'s'}`:', no training logged'}" aria-selected="${key===calendarSelectedKey}"${key===todayKey?' aria-current="date"':''}><span>${date.getDate()}</span><span class="calendar-marker" aria-hidden="true">${workouts.slice(0,3).map(()=>'<i></i>').join('')}${workouts.length>3?`<small class="calendar-count">+${workouts.length-3}</small>`:''}</span></button>`;}).join('');renderCalendarDay(byDay[calendarSelectedKey]||[]);}
 function renderCalendarDay(workouts){const [year,month,day]=calendarSelectedKey.split('-').map(Number),date=new Date(year,month-1,day);$('calendarDayHeading').textContent=new Intl.DateTimeFormat('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'}).format(date);const box=$('calendarDayWorkouts');if(!workouts.length){box.className='calendar-empty';box.textContent='No training logged';return;}const recordCounts=derivePersonalRecords().workoutRecordCounts;box.className='calendar-day-list';box.innerHTML=workouts.slice().sort((a,b)=>new Date(a.completedAt)-new Date(b.completedAt)).map(workout=>{const summary=analyticsApi.workoutSummary(workout,analyticsOptions()),recordCount=Number(recordCounts[workout.id]||0);const time=new Intl.DateTimeFormat('en-US',{hour:'numeric',minute:'2-digit'}).format(new Date(workout.completedAt));return `<button type="button" class="calendar-day-workout" data-history-id="${workout.id}"><span><strong>${escapeHtml(completionWorkoutLabel(workout.type))}</strong>${workout.entryMethod==='retrospective'?'<span class="entered-later">Entered later</span>':''}<small>${escapeHtml(time)} · ${fmtTime(summary.durationSeconds)} · ${summary.exerciseCount} exercises · ${summary.workingSetCount} working sets</small><small>${recordCount} record${recordCount===1?'':'s'} · View full workout →</small></span><span class="calendar-workout-volume"><strong>${formatAnalyticsVolume(summary.workingSetVolume,summary.workingSetVolumeKind)}</strong><small>workload</small></span></button>`;}).join('');}
@@ -488,7 +771,7 @@ function openHistory(id,originView=null){
   if(dialog.showModal&&!dialog.open)dialog.showModal();else dialog.setAttribute('open','');
   closeButton.focus();
 }
-function closeHistory(){const dialog=$('historyDialog');if(dialog.close)dialog.close();else dialog.removeAttribute('open');}
+function closeHistory(){closeHistoryReceipt();const dialog=$('historyDialog');if(dialog.close)dialog.close();else dialog.removeAttribute('open');}
 function requestDeleteCompletedWorkout(){const id=$('historyDialog').dataset.workoutId,w=state.workouts.find(item=>item.id===id);if(!w)return false;$('historyWorkoutActions').hidden=true;$('deleteWorkoutConfirmation').hidden=false;$('deleteWorkoutConfirmationText').textContent=`Delete ${completionWorkoutLabel(w.type)} from ${fmtDateLong(w.completedAt)}? It will be removed from history and analytics on every synced device.`;$('confirmDeleteCompletedWorkout').focus();return true;}
 function cancelDeleteCompletedWorkout(){$('deleteWorkoutConfirmation').hidden=true;$('historyWorkoutActions').hidden=false;$('deleteWorkoutError').textContent='';$('requestDeleteCompletedWorkout').focus();}
 function deleteCompletedWorkout(){const id=$('historyDialog').dataset.workoutId,index=state.workouts.findIndex(workout=>workout.id===id);if(index<0)return false;const previousWorkouts=state.workouts,previousPrs=state.prs,remaining=previousWorkouts.filter(workout=>workout.id!==id),derived=derivePersonalRecords(remaining);$('confirmDeleteCompletedWorkout').disabled=true;state.workouts=remaining;state.prs={...derived.records};try{saveState();}catch(error){state.workouts=previousWorkouts;state.prs=previousPrs;$('confirmDeleteCompletedWorkout').disabled=false;$('deleteWorkoutError').textContent='The workout could not be deleted from this device. Nothing changed.';console.warn('Could not delete completed workout',error);return false;}closeHistory();renderAll();document.dispatchEvent(new CustomEvent('big-gains-workout-deleted',{detail:{workoutId:id}}));return true;}
@@ -539,28 +822,70 @@ bind('librarySections','click',event=>{const target=event.target.closest('[data-
 bind('exerciseSearch','input',renderLibrary);bind('muscleFilter','change',renderLibrary);bind('equipmentFilter','change',renderLibrary);bind('clearLibraryFilters','click',()=>{$('exerciseSearch').value='';$('muscleFilter').value='all';$('equipmentFilter').value='all';renderLibrary();$('exerciseSearch').focus();});bind('exerciseLibrary','click',e=>{const b=e.target.closest('[data-add]');if(b)workoutSessionController.addExercise(b.dataset.add,{scroll:true});});
 bind('cancelWorkout','click',()=>{const now=Date.now();if(now<cancelArmedUntil){workoutSessionController.discard();return;}cancelArmedUntil=now+2500;$('cancelWorkout').textContent='Tap again to discard';setTimeout(()=>{if(active&&Date.now()>=cancelArmedUntil)$('cancelWorkout').textContent='Cancel';},2600);});
 function focusActiveExercise(index){return workoutSessionController.focusExercise(index);}
-function toggleRenderedExercise(index,target){const exercise=active?.exercises?.[index],card=target?.closest('.active-exercise');if(!exercise)return false;if(card&&!card.classList.contains('is-collapsed')&&exercise.collapsed!==false)workoutSessionController.focusExercise(index);return workoutSessionController.toggleExercise(index);}
-bind('activeExercises','input',e=>{const {ei,si,field}=e.target.dataset;if(field&&active&&e.target.tagName==='INPUT'){const value=field==='weight'?(e.target.value===''?'':unitsApi.toCanonicalPounds(e.target.value,effectiveExerciseUnit(active.exercises[Number(ei)]))):e.target.value;if(value!==null)workoutSessionController.updateSet(Number(ei),Number(si),field,value);}const cue=e.target.closest('[data-saved-cue]');if(cue)notesApi.saveCue({activeWorkout:active,state,index:Number(cue.dataset.savedCue),value:cue.value,saveState});const note=e.target.closest('[data-session-note]');if(note){workoutSessionController.focusExercise(Number(note.dataset.sessionNote));notesApi.saveSessionNote({activeWorkout:active,index:Number(note.dataset.sessionNote),value:note.value,autosave});}});
-bind('activeExercises','change',e=>{const rest=e.target.closest('[data-rest-seconds]');if(rest){workoutSessionController.focusExercise(Number(rest.dataset.restSeconds));notesApi.saveRest({activeWorkout:active,state,index:Number(rest.dataset.restSeconds),value:rest.value,defaultRest:DEFAULT_REST,saveState,summary:document.querySelector(`[data-note-block="${rest.dataset.restSeconds}"] summary span`)});}});
+function disarmWorkoutConfirmations(){
+  setRemovalArmed=exerciseRemovalArmed=exerciseSwapArmed=null;
+  clearTimeout(setRemovalTimer);
+  clearTimeout(exerciseRemovalTimer);
+  clearTimeout(exerciseSwapTimer);
+  for(const button of $('activeExercises').querySelectorAll('button.is-confirming')){
+    button.classList.remove('is-confirming');
+    if(button.hasAttribute('data-remove-set')){
+      button.innerHTML='<span aria-hidden="true">✕</span>';
+      button.setAttribute('aria-label',`Remove ${button.closest('.set-line')?.querySelector('.set-row-meta strong')?.textContent||'set'}`);
+    }else{
+      const swap=button.hasAttribute('data-swap-exercise');
+      const exercise=active?.exercises[button.dataset.swapExercise??button.dataset.removeExercise];
+      button.textContent=swap?'Swap':'✕';
+      button.setAttribute('aria-label',(swap?'Swap ':'Remove ')+(exercise?.name||'exercise'));
+    }
+  }
+}
+function toggleRenderedExercise(index,target){
+  const card=target?.closest('.active-exercise');
+  return workoutSessionController.toggleExercise(index,{expanded:!!card&&!card.classList.contains('is-collapsed')&&active?.exercises[index]?.collapsed!==false});
+}
+$('workoutStartError').querySelector('button').addEventListener('click',()=>{$('workoutStartError').hidden=true;});
+bind('findUnsavedEdit','click',()=>{
+  const field=$('activeExercises').querySelector('[aria-invalid="true"]');
+  if(!field)return;
+  const details=field.closest('details');
+  if(details)details.open=true;
+  field.focus({preventScroll:true});
+  field.scrollIntoView({behavior:'instant',block:'center'});
+});
+bind('activeExercises','input',e=>{
+  if(active&&e.target.matches('input[data-field],textarea[data-session-note],textarea[data-saved-cue]')){
+    disarmWorkoutConfirmations();
+    editWorkoutInput(e.target);
+  }
+});
+bind('activeExercises','change',e=>{
+  const rest=e.target.closest('[data-rest-seconds]');
+  if(!rest)return;
+  const index=Number(rest.dataset.restSeconds),exercise=active?.exercises[index];
+  if(!exercise)return;
+  const saved=notesApi.saveRest({index,value:rest.value,defaultRest:DEFAULT_REST,updateExercise:workoutSessionController.updateExercise,
+    summary:document.querySelector(`[data-note-block="${index}"] summary span`)});
+  if(!saved)rest.value=String(exercise.restSeconds||state.exercisePreferences[exercise.id]?.restSeconds||DEFAULT_REST);
+});
 bind('activeExercises','click',e=>{
   if(!active)return;
   const unitButton=e.target.closest('[data-exercise-unit]');
   if(unitButton){
     const index=Number(unitButton.dataset.ei),unit=unitButton.dataset.exerciseUnit,exercise=active.exercises[index];
     if(!exercise||!['lb','kg'].includes(unit))return;
-    exercise.displayUnitOverride=unit;
+    if(!workoutSessionController.updateExercise(index,'displayUnitOverride',unit))return;
     // Rerender replaces buttons: retain keyboard focus and disarm stale removal confirmation.
     exerciseRemovalArmed=null;clearTimeout(exerciseRemovalTimer);
     exerciseSwapArmed=null;clearTimeout(exerciseSwapTimer);
     setRemovalArmed=null;clearTimeout(setRemovalTimer);
-    saveState();renderActive();
     document.querySelector(`[data-exercise-unit="${unit}"][data-ei="${index}"]`)?.focus({preventScroll:true});
     return;
   }
   const reviewRoutine=e.target.closest('[data-goal-review-routine]');
   if(reviewRoutine){e.preventDefault();openRoutineEditor();return;}
   const useToday=e.target.closest('[data-goal-use-today]');
-  if(useToday){e.preventDefault();const card=useToday.closest('.active-exercise'),index=[...document.querySelectorAll('#activeExercises .active-exercise')].indexOf(card);if(index>=0&&goalsTrainGuidance.useForToday(active.exercises[index])){saveState();renderActive();}return;}
+  if(useToday){e.preventDefault();const card=useToday.closest('.active-exercise'),index=[...document.querySelectorAll('#activeExercises .active-exercise')].indexOf(card);if(index>=0)workoutSessionController.updateExercise(index,'goalGuidance');return;}
   const move=e.target.closest('[data-move-exercise]');
   if(move){e.preventDefault();workoutSessionController.moveExercise(Number(move.dataset.index),move.dataset.moveExercise);return;}
   const toggle=e.target.closest('[data-toggle-exercise]');
@@ -572,7 +897,11 @@ bind('activeExercises','click',e=>{
   const t=e.target.closest('button');
   if(!t)return;
   if(t.dataset.swapExercise!==undefined){const exerciseIndex=Number(t.dataset.swapExercise),exercise=active.exercises[exerciseIndex],key=exercise?`${active.id}:${exercise.id||exerciseIndex}`:'';if(workoutSessionController.requiresExerciseSwapConfirmation(exerciseIndex)&&exerciseSwapArmed!==key){exerciseSwapArmed=key;clearTimeout(exerciseSwapTimer);t.classList.add('is-confirming');t.textContent='Sure?';t.setAttribute('aria-label',`Confirm: choose a replacement for ${exercise?.name||'this exercise'} and reset its entered sets in this workout`);exerciseSwapTimer=setTimeout(()=>{if(exerciseSwapArmed===key){exerciseSwapArmed=null;t.classList.remove('is-confirming');t.textContent='Swap';t.setAttribute('aria-label',`Swap ${exercise?.name||'exercise'}`);}},3500);return;}exerciseSwapArmed=null;clearTimeout(exerciseSwapTimer);t.classList.remove('is-confirming');t.textContent='Swap';t.setAttribute('aria-label','Swap '+exercise.name);openActiveExerciseSwap(exerciseIndex);return;}
-  if(t.dataset.removeExercise!==undefined){const exerciseIndex=Number(t.dataset.removeExercise),exercise=active.exercises[exerciseIndex],key=exercise?`${active.id}:${exercise.id||exerciseIndex}`:'';const result=workoutSessionController.removeExercise(exerciseIndex,{confirmed:key&&exerciseRemovalArmed===key});if(result.confirmationRequired){exerciseRemovalArmed=key;clearTimeout(exerciseRemovalTimer);t.classList.add('is-confirming');t.textContent='Sure?';t.setAttribute('aria-label',`Confirm: Remove ${exercise?.name||'this exercise'} and its entered sets from this workout?`);exerciseRemovalTimer=setTimeout(()=>{if(exerciseRemovalArmed===key){exerciseRemovalArmed=null;t.classList.remove('is-confirming');t.textContent='✕';t.setAttribute('aria-label',`Remove ${exercise?.name||'exercise'}`);}},3500);}else if(result.removed){exerciseRemovalArmed=null;clearTimeout(exerciseRemovalTimer);}return;}
+  if(t.dataset.removeExercise!==undefined){const exerciseIndex=Number(t.dataset.removeExercise),exercise=active.exercises[exerciseIndex],key=exercise?`${active.id}:${exercise.id||exerciseIndex}`:'';const result=workoutSessionController.removeExercise(exerciseIndex,{confirmed:key&&exerciseRemovalArmed===key});if(result.confirmationRequired){exerciseRemovalArmed=key;clearTimeout(exerciseRemovalTimer);t.classList.add('is-confirming');t.textContent='Sure?';t.setAttribute('aria-label',`Confirm: Remove ${exercise?.name||'this exercise'} and its entered sets from this workout?`);exerciseRemovalTimer=setTimeout(()=>{if(exerciseRemovalArmed===key){exerciseRemovalArmed=null;t.classList.remove('is-confirming');t.textContent='✕';t.setAttribute('aria-label',`Remove ${exercise?.name||'exercise'}`);}},3500);}else{
+      disarmWorkoutConfirmations();
+    }
+    return;
+  }
   if(t.dataset.setAdjustments!==undefined){const ei=Number(t.dataset.ei),si=Number(t.dataset.setAdjustments),exercise=active.exercises[ei],set=exercise?.sets[si];if(set){workoutControlsApi.toggleAdjustments(active.id,exercise.id,set.id);renderActive();document.querySelector(`[data-set-adjustments="${si}"][data-ei="${ei}"]`)?.focus({preventScroll:true});}return;}
   if(t.dataset.addWarmup!==undefined){const index=Number(t.dataset.addWarmup),set=workoutSessionController.addWarmupSet(index);if(set)window.bigGainsTrainPosition?.capture(active.exercises[index].id,set.id);return;}
   if(t.dataset.addSet!==undefined){const index=Number(t.dataset.addSet),set=workoutSessionController.addSet(index);if(set)window.bigGainsTrainPosition?.capture(active.exercises[index].id,set.id);return;}
@@ -586,7 +915,9 @@ bind('activeExercises','click',e=>{
       t.textContent='Sure?';
       t.setAttribute('aria-label','Confirm: Remove this set from this workout?');
       setRemovalTimer=setTimeout(()=>{if(setRemovalArmed===key){setRemovalArmed=null;t.classList.remove('is-confirming');t.innerHTML='<span aria-hidden="true">✕</span>';t.setAttribute('aria-label',`Remove ${t.closest('.set-line')?.querySelector('.set-row-meta strong')?.textContent||'set'}`);}},3500);
-    }else if(result.removed){setRemovalArmed=null;clearTimeout(setRemovalTimer);}
+    }else{
+      disarmWorkoutConfirmations();
+    }
     return;
   }
   if(t.dataset.adjust!==undefined){workoutSessionController.adjustSet(Number(t.dataset.ei),Number(t.dataset.si),t.dataset.field,t.dataset.adjust);return;}
@@ -627,7 +958,11 @@ bind('calendarToday','click',()=>{const today=new Date();calendarSelectedKey=loc
 bind('closeHistoryDialog','click',closeHistory);bind('historyDialog','click',e=>{if(e.target===$('historyDialog'))closeHistory();});
 bind('historyDialog','close',()=>{const trigger=historyDetailTrigger;historyDetailTrigger=null;requestAnimationFrame(()=>{if(trigger?.isConnected)trigger.focus({preventScroll:true});});});
 bind('editCompletedWorkout','click',editCompletedWorkout);bind('requestDeleteCompletedWorkout','click',requestDeleteCompletedWorkout);bind('cancelDeleteCompletedWorkout','click',cancelDeleteCompletedWorkout);bind('confirmDeleteCompletedWorkout','click',deleteCompletedWorkout);
-bind('completionDone','click',dismissCompletion);bind('completionReview','click',reviewCompletedWorkout);
+bind('viewHistoryReceipt','click',openHistoryReceipt);
+bind('historyReceiptDialog','cancel',event=>{event.preventDefault();closeHistoryReceipt();});
+bind('completionHistoryBack','click',closeHistoryReceipt);
+bind('completionDone','click',()=>{if(!closeHistoryReceipt())dismissCompletion();});
+bind('completionReview','click',reviewCompletedWorkout);
 bind('routineEditorList','click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.routineChoose!==undefined)return openRoutineExercisePicker(Number(b.dataset.routineChoose));const i=Number(b.dataset.index);if(b.dataset.routineMove==='up'&&i>0)[routineDraft[i-1],routineDraft[i]]=[routineDraft[i],routineDraft[i-1]];else if(b.dataset.routineMove==='down'&&i<routineDraft.length-1)[routineDraft[i+1],routineDraft[i]]=[routineDraft[i],routineDraft[i+1]];else if(b.dataset.routineRemove!==undefined)routineDraft.splice(Number(b.dataset.routineRemove),1);renderRoutineEditor();});
 bind('routineEditorList','input',e=>{const field=e.target.dataset.routineField,index=Number(e.target.dataset.index),entry=routineDraft[index];if(!entry)return;if(field==='workingSets')entry.workingSets=Math.min(12,Math.max(1,Math.round(Number(e.target.value)||3)));else if(field==='targetReps')entry.targetReps=e.target.value.slice(0,20);});
 bind('routineEditorList','change',e=>{const field=e.target.dataset.routineField,index=Number(e.target.dataset.index),entry=routineDraft[index];if(!entry||!field)return;if(field==='exerciseId'){const id=e.target.value;if(id&&!routineDraft.some((item,itemIndex)=>itemIndex!==index&&item.exerciseId===id))entry.exerciseId=id;renderRoutineEditor();}else if(field==='workingSets'){entry.workingSets=Math.min(12,Math.max(1,Math.round(Number(e.target.value)||3)));e.target.value=String(entry.workingSets);}else if(field==='targetReps'){entry.targetReps=e.target.value.trim().slice(0,20);e.target.value=entry.targetReps;}});
@@ -778,7 +1113,13 @@ function openReorder(kind) {
 function moveReorder(id,to,control='select') {
   const entries = reorderEntries(), from = entries.findIndex(e=>e.id===id);
   if(from<0 || !Number.isInteger(to) || to<0 || to>=entries.length || from===to) return;
-  if(reorderOwner.kind==='active') workoutSessionController.moveExercise(from,to);
+  if(reorderOwner.kind==='active'){
+    if(!workoutSessionController.moveExercise(from,to)){
+      renderReorder(id,control);
+      $('reorderAnnouncement').textContent=$('setSaveFeedback').textContent||'Order not saved. Check the workout and try again.';
+      return;
+    }
+  }
   else { const [entry]=routineDraft.splice(from,1);routineDraft.splice(to,0,entry);renderRoutineEditor(); }
   renderReorder(id,control);
   $('reorderAnnouncement').textContent = `${entries[from].name} moved to position ${to+1} of ${entries.length}.`;

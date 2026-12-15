@@ -291,3 +291,44 @@ test('Strength correctness: Goal and Train recompute from History, survive reloa
   await page.reload();
   await expect(path).toContainText('Current next exposure: 230 lb × 5 × 5');
 });
+
+test('mutation boundary accepts guided decisions only with the workout that issued them', async ({ page }) => {
+  await setup(page);
+  const result = await page.evaluate(({ bench, history }) => {
+    state.workouts = [history];
+    state.customRoutines.Other = [{ exerciseId: 'barbell-bench-press', workingSets: 5, targetReps: '4-6' }];
+    const created = bigGainsGoals.createGoal({ exerciseId: bench, targetValue: 315 });
+    bigGainsGoals.setGuidance(created.goal.goalId, true);
+    const goal = state.goals.strengthGoals[0];
+    const before = structuredClone(goal);
+    const key = bigGainsAccounts.registry.loadActive().storageKey;
+    const saved = localStorage.getItem(key);
+    const original = Storage.prototype.setItem;
+    const controller = workoutSessionController;
+    const options = { scroll: false };
+    let proposed;
+    Storage.prototype.setItem = function (name, value) {
+      if (name === key) {
+        proposed = JSON.parse(value).goals.strengthGoals[0];
+        throw new DOMException('synthetic quota', 'QuotaExceededError');
+      }
+      return original.call(this, name, value);
+    };
+    try { controller.start('Other', options); }
+    finally { Storage.prototype.setItem = original; }
+    const rejected = { sameBytes: saved === localStorage.getItem(key), active: !!active, sameGoal: goal === state.goals.strengthGoals[0] };
+    controller.start('Other', { ...options, loadRoutine: false });
+    const blank = JSON.parse(localStorage.getItem(key));
+    controller.loadRoutine('Other', options);
+    const retried = JSON.parse(localStorage.getItem(key));
+    return { before, proposed, rejected, blank: blank.goals.strengthGoals[0], count: blank.activeWorkout.exercises.length,
+      accepted: retried.goals.strengthGoals[0], exercises: retried.activeWorkout.exercises.length };
+  }, { bench: BENCH, history: workout(historyExercise()) });
+  expect(result.proposed.progressionState.current.decisionId).toBeTruthy();
+  expect(result.rejected).toEqual({ sameBytes: true, active: false, sameGoal: true });
+  expect(result.count).toBe(0);
+  expect(result.blank).toEqual(result.before);
+  expect(result.exercises).toBe(1);
+  expect(result.accepted.progressionState.trace).toHaveLength(1);
+  expect(result.accepted.progressionState.current.decisionId).not.toBe(result.proposed.progressionState.current.decisionId);
+});
