@@ -58,14 +58,15 @@
         };
       }
       const prior = context.lastPerformance(definition.id)?.workingSets || [];
-      const working = Number(prior[0]?.weight) || 0;
+      const working = prior.length && prior[0].weight == null ? null : Number(prior[0]?.weight) || 0;
       const prescription = context.routineEngine.getPrescription(workoutType, definition.id);
       const workingSets = Number(prescription?.workingSets) || 3;
       const targetReps = typeof prescription?.targetReps === 'string' ? prescription.targetReps : '';
-      const previousValue = (set, field, fallback) => set?.[field] === '' || set?.[field] == null ? fallback : Number(set[field]);
+      const previousValue = (set, field, fallback) => !set ? fallback
+        : set[field] === '' || set[field] == null ? null : Number(set[field]);
       const workingSet = (set, warmup = false) => ({
         id: context.createId(),
-        weight: uses('weight') ? previousValue(set, 'weight', warmup ? (working ? Math.round(working * .6 / 5) * 5 : 0) : working || 0) : 0,
+        weight: uses('weight') ? previousValue(set, 'weight', warmup && working ? Math.round(working * .6 / 5) * 5 : working) : 0,
         reps: uses('reps') ? previousValue(set, 'reps', warmup ? 10 : 0) : 0,
         ...(uses('distance') ? { distance: previousValue(set, 'distance', '') } : {}),
         ...(uses('duration') ? { duration: previousValue(set, 'duration', '') } : {}),
@@ -187,7 +188,8 @@
       const preferredUnit = context.units?.unitFor(context.getState()) || 'lb';
       const fieldInput = (field, set, setIndex) => {
         const isLoad = field.name === 'weight';
-        const value = isLoad ? context.units.inputValue(set[field.name], context.getState()) : set[field.name] ?? '';
+        const raw = field.name === 'duration' ? set.duration ?? set.durationSeconds : set[field.name];
+        const value = isLoad ? context.units.inputValue(raw, context.getState()) : raw ?? '';
         const step = isLoad ? context.units.inputStep(field.step, context.getState()) : field.step;
         const unit = isLoad ? preferredUnit : field.unit;
         return `<label><span>${context.escapeHtml(field.label)}</span><span class="retrospective-input-value"><input type="number" min="0" step="${step}" inputmode="decimal" data-retro-field="${field.name}" data-ei="${exerciseIndex}" data-si="${setIndex}" value="${context.escapeHtml(value)}" aria-label="${context.escapeHtml(field.label)}">${unit ? `<small>${context.escapeHtml(unit)}</small>` : ''}</span></label>`;
@@ -331,7 +333,7 @@
           ...exercise,
           sets: exercise.sets.filter(set => set.completed).map(set => ({
             ...set,
-            ...(allowsBlankLoad && !existingSetIds.has(set.id) && (set.weight === '' || set.weight == null) ? { weight: 0 } : {}),
+            ...(allowsBlankLoad && !existingSetIds.has(set.id) && set.weight === '' ? { weight: 0 } : {}),
             completed: true
           }))
         };
@@ -342,7 +344,8 @@
         $('retrospectiveError').textContent = 'Complete at least one working set.';
         return false;
       }
-      if (performed.some(({ exercise, set }) => !context.canCompleteSet(exercise, { ...set, weight: set.weight ?? '' }))) {
+      if (performed.some(({ exercise, set }) => !context.canCompleteSet(exercise,
+        existingSetIds.has(set.id) ? { ...set, weight: set.weight ?? '' } : set))) {
         $('retrospectiveError').textContent = 'Each performed set needs its required values; weighted work needs positive external load, and distance/duration work needs a positive result.';
         return false;
       }
@@ -397,7 +400,7 @@
       context.getState().prs = nextPrs;
       context.getState().workouts = nextWorkouts;
       try {
-        context.saveState();
+        if (context.saveState()?.committed !== true) throw new Error('Workout write refused.');
       } catch (error) {
         context.getState().prs = previousPrs;
         context.getState().workouts = previousWorkouts;

@@ -589,10 +589,23 @@
         let blocked = false;
         let deferred = 0;
         const failedEntities = new Set();
+        const blockedWeightOwners = new Set();
         const failures = [];
         for (const operation of operations()) {
           const logicalKey = logicalOperationKey(operation);
-          if (failedEntities.has(logicalKey)) {
+          // An edited weight gets a new content ID. Capture queues the new
+          // reading before tombstoning the old one, so keep the old reading
+          // recoverable while this owner's replacement is unconfirmed. That
+          // includes a recreation deferred behind a lost delete acknowledgement.
+          const weightOwner = operation.entityType === 'bodyweight_entries'
+            ? JSON.stringify([operation.owner.accountId, operation.owner.profileId]) : null;
+          const blockSuccessors = () => {
+            failedEntities.add(logicalKey);
+            if (weightOwner && operation.mutation === 'upsert') blockedWeightOwners.add(weightOwner);
+          };
+          if (failedEntities.has(logicalKey)
+            || (operation.mutation === 'delete' && blockedWeightOwners.has(weightOwner))) {
+            blockSuccessors();
             deferred += 1;
             continue;
           }
@@ -604,7 +617,7 @@
             durableQueue.markRetried(operation.idempotencyKey);
             failed += 1;
             blocked ||= response?.blocked === true;
-            failedEntities.add(logicalKey);
+            blockSuccessors();
             failures.push(Object.freeze({
               idempotencyKey: operation.idempotencyKey,
               entityType: operation.entityType,

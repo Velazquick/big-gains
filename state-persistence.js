@@ -192,6 +192,12 @@
       };
     }
 
+    function activeNumber(value) {
+      if (value === '') return '';
+      if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
+      return Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : null;
+    }
+
     function normalizeSet(value, preserveMeasurements) {
       if (!isRecord(value)) return null;
       return {
@@ -199,10 +205,11 @@
         id: typeof value.id === 'string' && value.id ? value.id : createId(),
         // Completed records keep their entered values and any missing fields when re-saved.
         ...(!preserveMeasurements ? {
-          weight: value.weight === '' ? '' : safeNumber(value.weight),
-          reps: value.reps === '' ? '' : safeNumber(value.reps),
-          ...(Object.hasOwn(value, 'distance') ? { distance: value.distance === '' ? '' : safeNumber(value.distance) } : {}),
-          ...(Object.hasOwn(value, 'duration') ? { duration: value.duration === '' ? '' : safeNumber(value.duration) } : {})
+          // A missing load is distinct from both a deliberately cleared active
+          // input and a recorded zero. Do not turn malformed data into either.
+          ...Object.fromEntries(['weight', 'reps', 'distance', 'duration', 'durationSeconds']
+            .filter(name => Object.hasOwn(value, name))
+            .map(name => [name, activeNumber(value[name])]))
         } : {}),
         warmup: value.warmup === true,
         completed: value.completed === true

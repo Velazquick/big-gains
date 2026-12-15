@@ -6,8 +6,6 @@
       throw new TypeError('WorkoutSessionController exercise construction requires a catalog definition and ID generator.');
     }
     const prior = Array.isArray(previousPerformance?.workingSets) ? previousPerformance.workingSets : [];
-    const working = prior[0] ? Number(prior[0].weight) || 0 : 0;
-    const warmupWeight = working ? Math.round(working * .6 / 5) * 5 : 0;
     const workingSets = Number(prescription?.workingSets) || 3;
     const targetReps = typeof prescription?.targetReps === 'string' ? prescription.targetReps : '';
     const measurement = definition.measurement || null;
@@ -20,9 +18,18 @@
       const value = priorSet?.[field];
       return value === '' || value == null || !Number.isFinite(Number(value)) ? fallback : Number(value);
     };
+    const working = prior.length ? seed(prior[0], 'weight', null) : 0;
+    const warmupWeight = working == null ? null : Math.round(working * .6 / 5) * 5;
+    const suggestedLoad = (priorSet, warmup) => {
+      if (!usesLoad) return 0;
+      if (warmup) return warmupWeight;
+      // A missing historical load is neither zero nor a copy of another set.
+      if (priorSet && priorSet.weight == null) return null;
+      return seed(priorSet, 'weight', working);
+    };
     const makeSet = (priorSet, warmup = false) => ({
       id: createId(),
-      weight: usesLoad ? seed(priorSet, 'weight', warmup ? warmupWeight : working) : 0,
+      weight: suggestedLoad(priorSet, warmup),
       reps: usesReps ? seed(priorSet, 'reps', warmup ? 10 : '') : 0,
       ...(usesDistance ? { distance: seed(priorSet, 'distance', '') } : {}),
       ...(usesDuration ? { duration: seed(priorSet, 'duration', '') } : {}),
@@ -77,7 +84,7 @@
     const duration = Number(set?.duration ?? set?.durationSeconds);
     if (['load_reps', 'reps_only', 'assistance_reps'].includes(model) && (!Number.isFinite(reps) || reps <= 0)) return false;
     if (['load_reps', 'assistance_reps', 'load_duration', 'load_distance'].includes(model)) {
-      if (!Number.isFinite(weight)) return false;
+      if (set?.weight == null || !Number.isFinite(weight)) return false;
       const mayBeZero = measurement?.ui?.loadMayBeZero === true
         || ['bodyweight_plus_external', 'assistance'].includes(measurement?.loadSemantics?.resistanceSemantics);
       if (mayBeZero ? weight < 0 : weight <= 0) return false;
@@ -515,13 +522,14 @@
       if (!exercise) return null;
       const working = exercise.sets.filter(set => !set.warmup);
       const recent = working.at(-1);
-      const valid = value => value !== '' && Number.isFinite(Number(value)) && Number(value) >= 0;
+      const valid = value => value != null && value !== '' && Number.isFinite(Number(value)) && Number(value) >= 0;
       const set = {
         id: createId(),
-        weight: valid(recent?.weight) ? Number(recent.weight) : '',
+        weight: valid(recent?.weight) ? Number(recent.weight) : recent && recent.weight == null ? null : '',
         reps: valid(recent?.reps) ? Number(recent.reps) : '',
         ...(Object.hasOwn(recent || {}, 'distance') ? { distance: valid(recent.distance) ? Number(recent.distance) : '' } : {}),
-        ...(Object.hasOwn(recent || {}, 'duration') ? { duration: valid(recent.duration) ? Number(recent.duration) : '' } : {}),
+        ...(Object.hasOwn(recent || {}, 'duration') || Object.hasOwn(recent || {}, 'durationSeconds')
+          ? { duration: valid(recent.duration ?? recent.durationSeconds) ? Number(recent.duration ?? recent.durationSeconds) : '' } : {}),
         warmup: false,
         completed: false
       };
@@ -626,8 +634,11 @@
       const set = exercise?.sets?.[setIndex];
       if (!set || unresolvedEdits()) return false;
       const measurement = resolveMeasurement(exercise);
-      if (!isCompletableSet(exercise, set, measurement || resolveLoadMode(exercise))) return false;
       const completing = !set.completed;
+      if (completing && !isCompletableSet(exercise, set, measurement || resolveLoadMode(exercise))) {
+        if (set.weight == null) setFeedback('Enter the missing measurements before completing this set.');
+        return false;
+      }
       const usesLoad = ['load_reps', 'assistance_reps', 'load_duration', 'load_distance'].includes(measurement?.trackingModel || 'load_reps');
       const normalizeBlank = !usesLoad || ['bodyweight_plus_external', 'assistance'].includes(measurement?.loadSemantics?.resistanceSemantics);
       const generation = ++completionGeneration;

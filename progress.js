@@ -46,6 +46,7 @@ window.workoutProgress = (() => {
   const formatMonthDay = iso => new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(new Date(iso));
   const formatCompact = value => new Intl.NumberFormat('en-US', { notation: Number(value) >= 10000 ? 'compact' : 'standard', maximumFractionDigits: Number(value) >= 10000 ? 1 : 0 }).format(Math.round(Number(value) || 0));
   const formatDuration = seconds => {
+    if (seconds === null) return 'Duration not recorded';
     const total = Math.max(0, Math.round(Number(seconds) || 0));
     const hours = Math.floor(total / 3600);
     const minutes = Math.floor(total % 3600 / 60);
@@ -60,18 +61,10 @@ window.workoutProgress = (() => {
   const formatArchiveDate = iso => new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(iso));
   const formatDay = iso => new Intl.DateTimeFormat('en-US', { day: '2-digit' }).format(new Date(iso));
   const formatWeekday = iso => new Intl.DateTimeFormat('en-US', { weekday: 'short' }).format(new Date(iso)).toUpperCase();
-  const setLoadLabel = set => {
-    if (set?.trackingModel === 'duration') return `${Number(set.duration) || 0} sec`;
-    if (set?.trackingModel === 'load_distance') return `${units.formatLoad(Number(set.weight) || 0, state())} · ${Number(set.distance) || 0}`;
-    if (set?.trackingModel === 'reps_only') return 'Bodyweight';
-    if (set?.resistanceSemantics === 'assistance') return `${units.formatLoad(Number(set.weight) || 0, state())} assistance`;
-    if (set?.loadMode !== 'bodyweight') {
-      const suffix = set?.loadBasis === 'per_hand' ? ' per hand' : set?.loadBasis === 'per_side' ? ' per side' : '';
-      return units.formatLoad(Number(set?.weight) || 0, state(), { suffix });
-    }
-    const added = Number(set.weight) || 0;
-    return added > 0 ? `Bodyweight + ${units.formatLoad(added, state())}` : 'Bodyweight';
-  };
+  const setLabel = (exercise, set) => set ? context.formatSet(exercise, set) : 'Unavailable';
+  const historyVolume = (summary, kind = summary.workingSetVolumeKind) => summary.workingSetVolume === null && Number.isFinite(summary.knownWorkload)
+    ? `${formatVolume(summary.knownWorkload, kind)} known subtotal`
+    : formatVolume(summary.workingSetVolume, kind);
 
   function state() {
     return context.getState();
@@ -110,7 +103,9 @@ window.workoutProgress = (() => {
       date: session.date,
       sets: session.workingSets,
       best: session.bestWorkingSet,
-      estimated1RM: session.bestWorkingSet.estimated1RM,
+      estimated1RM: session.bestWorkingSet?.estimated1RM ?? null,
+      missingMeasurementCount: session.missingMeasurementCount,
+      knownWorkload: session.knownWorkload,
       volume: session.workingSetVolume,
       volumeKind: session.workingSetVolumeKind,
       workload: session.workload,
@@ -133,11 +128,13 @@ window.workoutProgress = (() => {
     return context.exercises.filter(exercise => sessionHistoryFor(exercise.id).length).sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  function bestSetAcross(sessions, exercise) {
-    return context.analytics.bestWorkingSet(sessions.flatMap(session => session.sets), { ...analyticsOptions(), exercise });
+  function bestSetAcross(sessions) {
+    // Preserve each session's historical bodyweight and measurement context.
+    return context.analytics.bestMeasuredSet(sessions.map(session => session.best));
   }
 
   function trendText(sessions) {
+    if (sessions.some(session => session.missingMeasurementCount)) return 'Strength comparison unavailable. Some working sets are missing measurements.';
     if (sessions.some(session => session.estimated1RM === null)) return 'e1RM is unavailable for this exercise\'s measurement contract or required context.';
     if (sessions.length < 2) return 'One logged session — the trend starts here.';
     const latest = sessions[0].estimated1RM;
@@ -177,7 +174,13 @@ window.workoutProgress = (() => {
     const rows = Object.entries(totals.families).filter(([, value]) => value.workingSetCount || value.gapCount).map(([family, value]) => {
       const label = WORKLOAD_FAMILY_META[family].label.replace('volume', 'workload');
       const amount = value.workingSetCount ? units.formatWorkload(value.total, state()) : 'Unavailable';
-      const gap = value.gapCount ? ` · ${value.gapCount} set${value.gapCount === 1 ? '' : 's'} missing bodyweight${value.workingSetCount ? ' (known subtotal)' : ''}` : '';
+      const missing = value.missingMeasurementCount || 0;
+      const bodyweight = value.gapCount - missing;
+      const gap = [
+        missing ? ` · ${missing} set${missing === 1 ? '' : 's'} missing measurements` : '',
+        bodyweight ? ` · ${bodyweight} set${bodyweight === 1 ? '' : 's'} missing bodyweight` : '',
+        value.gapCount && value.workingSetCount ? ' (known subtotal)' : ''
+      ].join('');
       return `<div class="workload-family-read" data-workload-family="${family}"><strong>${amount}</strong><small>${label}${gap}</small></div>`;
     });
     return `<div class="workload-family-list">${rows.join('') || '<div class="workload-family-read"><strong>No eligible workload yet</strong><small>Completed load × rep work appears here.</small></div>'}</div>`;
@@ -223,8 +226,13 @@ window.workoutProgress = (() => {
   function exerciseWorkloadMarkup(exerciseId) {
     const trend = context.analytics.exerciseWorkloadTrend(state().workouts, exerciseId, analyticsOptions());
     if (!trend.current?.workloadFamily) return '';
-    const format = session => session && Number.isFinite(session.workload) && session.workloadFamily === trend.current.workloadFamily
-      ? units.formatWorkload(session.workload, state(), { unit: trend.current.displayUnitOverride }) : 'Unavailable';
+    const format = session => {
+      if (session.workloadFamily !== trend.current.workloadFamily) return 'Unavailable';
+      const value = session.workload ?? session.knownWorkload;
+      if (!Number.isFinite(value)) return 'Unavailable';
+      return units.formatWorkload(value, state(), { unit: trend.current.displayUnitOverride })
+        + (session.workload === null ? ' known subtotal' : '');
+    };
     return `<section class="exercise-workload-read" aria-label="Exercise workload comparison"><h3>${WORKLOAD_FAMILY_META[trend.current.workloadFamily].label.replace('volume', 'workload')}</h3><div class="exercise-workload-values"><div><small>Latest · ${context.fmtDate(trend.current.date)}</small><strong>${format(trend.current)}</strong></div><div><small>${trend.previous ? `Previous · ${context.fmtDate(trend.previous.date)}` : 'Previous'}</small><strong>${trend.previous ? format(trend.previous) : 'First session'}</strong></div></div><p class="exercise-workload-change">${workloadChangeText(trend)}</p></section>`;
   }
 
@@ -234,7 +242,9 @@ window.workoutProgress = (() => {
     const data = sessions.slice(0, 10).reverse().map(session => session.workloadFamily === family ? session : { ...session, workload: null });
     const known = data.filter(session => session.workloadFamily === family && session.workload !== null);
     if (!known.length) {
-      const detail = family === 'modeled_system_load'
+      const detail = data.some(session => session.missingMeasurementCount)
+        ? 'Some working sets are missing measurements. Only complete session workloads can be compared.'
+        : family === 'modeled_system_load'
         ? 'No bodyweight was logged on or before these workout dates, so modeled workload is unavailable.'
         : 'No comparable workload is available for these sessions.';
       return `<div class="progress-chart-empty"><strong>${meta.label} unavailable</strong><span>${detail}</span></div>`;
@@ -278,6 +288,7 @@ window.workoutProgress = (() => {
   }
 
   function workloadComparison(current, previous) {
+    if (current.missingMeasurementCount || previous.missingMeasurementCount) return 'Comparison unavailable · missing measurements';
     if (current.gapCount || previous.gapCount) return 'Comparison unavailable · modeled bodyweight gaps';
     if (previous.total > 0) {
       const delta = current.total - previous.total;
@@ -297,7 +308,9 @@ window.workoutProgress = (() => {
         || snapshots.previous.workingSetCount || snapshots.previous.gapCount;
       if (!present) return [];
       const unavailable = snapshots.current.gapCount && !snapshots.current.workingSetCount;
-      const gapCopy = snapshots.current.gapSessionCount
+      const gapCopy = snapshots.current.missingMeasurementCount
+        ? `${snapshots.current.missingMeasurementCount} working set${snapshots.current.missingMeasurementCount === 1 ? '' : 's'} missing measurements${snapshots.current.gapCount > snapshots.current.missingMeasurementCount ? ' · missing bodyweight too' : ''}`
+        : snapshots.current.gapSessionCount
         ? `${snapshots.current.gapSessionCount} session${snapshots.current.gapSessionCount === 1 ? '' : 's'} unavailable · no prior bodyweight`
         : `${snapshots.current.workingSetCount} working set${snapshots.current.workingSetCount === 1 ? '' : 's'} · ${snapshots.current.sessionCount} session${snapshots.current.sessionCount === 1 ? '' : 's'}`;
       const currentValue = unavailable ? 'Unavailable' : snapshots.current.gapCount
@@ -318,6 +331,7 @@ window.workoutProgress = (() => {
       const contributors = muscleContributors(group);
       return { ...group, contributors,
         workingSets: contributors.reduce((sum, item) => sum + item.workingSets, 0),
+        missingReps: contributors.some(item => item.missingReps),
         totalReps: contributors.reduce((sum, item) => sum + item.totalReps, 0) };
     });
   }
@@ -382,7 +396,11 @@ window.workoutProgress = (() => {
       if (!key) return;
       const current = contributors.get(key) || { exerciseId: definition?.id || null, name: definition?.name || exercise.name || key, workingSets: 0, totalReps: 0, lastTrained: workout.completedAt };
       current.workingSets += sets.length;
-      current.totalReps += sets.reduce((sum, set) => sum + (Number(set.reps) || 0), 0);
+      for (const set of sets) {
+        const reps = context.analytics.recordedField(set, { name: 'reps' });
+        if (reps === null) current.missingReps = true;
+        else current.totalReps += reps;
+      }
       if (completedAt(workout) > new Date(current.lastTrained).getTime()) current.lastTrained = workout.completedAt;
       contributors.set(key, current);
     }));
@@ -395,7 +413,7 @@ window.workoutProgress = (() => {
     const last = active.contributors.map(item => item.lastTrained).sort((a, b) => new Date(b) - new Date(a))[0];
     return `<div class="muscle-detail${active.workingSets ? '' : ' is-zero'}" data-selected-muscle="${active.key}">
       <div class="muscle-detail-head"><div><span class="label">Primary working-set exposure</span><h3>${active.label}</h3></div><strong>${active.workingSets} sets</strong></div>
-      <div class="muscle-detail-metrics"><div><span>Primary working sets</span><strong>${active.workingSets}</strong></div><div><span>Reps</span><strong>${formatCompact(active.totalReps)}</strong></div></div>
+      <div class="muscle-detail-metrics"><div><span>Primary working sets</span><strong>${active.workingSets}</strong></div><div><span>Reps</span><strong>${active.missingReps ? active.totalReps ? `${formatCompact(active.totalReps)} known` : 'Unavailable' : formatCompact(active.totalReps)}</strong></div></div>
       ${last ? `<p class="body-map-last">Last trained ${context.escapeHtml(context.fmtDate(last))}</p>` : `<p class="muscle-zero-state">No ${active.label.toLowerCase()} working sets in the last ${selectedWindowDays} days.</p>`}
       <div class="muscle-contributors">${active.contributors.map(item => item.exerciseId ? `<button type="button" data-progress-exercise="${context.escapeHtml(item.exerciseId)}"><span>${context.escapeHtml(item.name)}<small>View movement progress →</small></span><strong>${item.workingSets} sets</strong></button>` : `<div><span>${context.escapeHtml(item.name)}</span><strong>${item.workingSets} sets</strong></div>`).join('')}</div>
     </div>`;
@@ -411,12 +429,12 @@ window.workoutProgress = (() => {
       preview.textContent = 'No sessions logged for this movement yet.';
       return;
     }
-    const best = bestSetAcross(sessions, exercise);
+    const best = bestSetAcross(sessions);
     const latest = sessions[0];
     const record = currentRecordFor(exercise);
     const recordNote = record?.recordType === 'indicated_load' ? '<small class="record-qualification">Highest indicated load recorded for this exact exercise in this profile; machine setups may differ.</small>' : '';
     preview.className = 'progress-preview';
-    preview.innerHTML = `<div class="progress-preview-copy"><span class="exercise-muscle">${context.escapeHtml(exercise.muscle)}</span><h3>${context.escapeHtml(exercise.name)}</h3><p>${trendText(sessions)}</p>${recordNote}</div><div class="progress-preview-stats"><div><span>Best set</span><strong>${context.escapeHtml(setLoadLabel(best))} × ${Number(best.reps)}</strong></div><div><span>${context.escapeHtml(record?.recordLabel || 'Performance Record')}</span><strong>${context.escapeHtml(recordValue(record))}</strong></div><div><span>Latest e1RM</span><strong>${latest.estimated1RM === null ? '—' : units.formatLoad(latest.estimated1RM, state())}</strong></div></div>`;
+    preview.innerHTML = `<div class="progress-preview-copy"><span class="exercise-muscle">${context.escapeHtml(exercise.muscle)}</span><h3>${context.escapeHtml(exercise.name)}</h3><p>${trendText(sessions)}</p>${recordNote}</div><div class="progress-preview-stats"><div><span>${context.performanceSetCaption(best, sessions.some(session => session.missingMeasurementCount))}</span><strong>${context.escapeHtml(setLabel(exercise, best))}</strong></div><div><span>${context.escapeHtml(record?.recordLabel || 'Performance Record')}</span><strong>${context.escapeHtml(recordValue(record))}</strong></div><div><span>Latest e1RM</span><strong>${latest.estimated1RM === null ? '—' : units.formatLoad(latest.estimated1RM, state())}</strong></div></div>`;
   }
 
   function renderProgressDashboard() {
@@ -471,7 +489,7 @@ window.workoutProgress = (() => {
     history.innerHTML = `${workouts.map(workout => {
       const summary = context.analytics.workoutSummary(workout, analyticsOptions());
       const recordCount = Number(recordCounts[workout.id] || 0);
-      return `<button type="button" class="history-item progress-history-card" data-history-id="${context.escapeHtml(workout.id)}"><div class="progress-history-main"><div class="history-card-title"><strong>${context.escapeHtml(context.workoutLabel(workout.type))}</strong>${recordCount ? `<span class="pr-badge">${recordCount} record${recordCount === 1 ? '' : 's'}</span>` : ''}</div><small>${formatArchiveDate(workout.completedAt)} · ${formatDuration(summary.durationSeconds)} · ${summary.workingSetCount} working set${summary.workingSetCount === 1 ? '' : 's'}</small>${workout.entryMethod === 'retrospective' ? '<span class="entered-later">Entered later</span>' : ''}</div><div class="history-meta"><strong>${formatVolume(summary.workingSetVolume,summary.workingSetVolumeKind)}</strong><small>${workloadLabel(summary.workingSetVolumeKind)}</small><span class="history-card-arrow" aria-hidden="true">→</span></div></button>`;
+      return `<button type="button" class="history-item progress-history-card" data-history-id="${context.escapeHtml(workout.id)}"><div class="progress-history-main"><div class="history-card-title"><strong>${context.escapeHtml(context.workoutLabel(workout.type))}</strong>${recordCount ? `<span class="pr-badge">${recordCount} record${recordCount === 1 ? '' : 's'}</span>` : ''}</div><small>${formatArchiveDate(workout.completedAt)} · ${formatDuration(summary.durationSeconds)} · ${summary.workingSetCount} working set${summary.workingSetCount === 1 ? '' : 's'}</small>${workout.entryMethod === 'retrospective' ? '<span class="entered-later">Entered later</span>' : ''}</div><div class="history-meta"><strong>${historyVolume(summary)}</strong><small>${workloadLabel(summary.workingSetVolumeKind)}</small><span class="history-card-arrow" aria-hidden="true">→</span></div></button>`;
     }).join('')}<div class="progress-history-footer"><div><strong>Keep the full timeline close.</strong><span>Browse every completed session in List or Calendar.</span></div><button type="button" class="ghost compact" data-open-history-archive>Open History</button></div>`;
   }
 
@@ -505,7 +523,7 @@ window.workoutProgress = (() => {
       const summary = context.analytics.workoutSummary(workout, analyticsOptions());
       const label = context.workoutLabel(workout.type);
       const recordCount = Number(recordCounts[workout.id] || 0);
-      return `<button type="button" class="history-archive-card" data-history-id="${context.escapeHtml(workout.id)}" aria-label="Open ${context.escapeHtml(label)} from ${context.escapeHtml(formatArchiveDate(workout.completedAt))}"><span class="history-date-block"><strong>${formatDay(workout.completedAt)}</strong><span>${formatWeekday(workout.completedAt)}</span></span><span class="history-archive-card-main"><span class="history-card-title"><strong>${context.escapeHtml(label)}</strong>${workout.entryMethod === 'retrospective' ? '<span class="entered-later">Entered later</span>' : ''}${recordCount ? `<span class="pr-badge">${recordCount} record${recordCount === 1 ? '' : 's'}</span>` : ''}</span><span class="history-card-date">${context.escapeHtml(formatArchiveDate(workout.completedAt))}</span><span class="history-card-metrics"><span>${formatDuration(summary.durationSeconds)}</span><span>${summary.workingSetCount} working set${summary.workingSetCount === 1 ? '' : 's'}</span><span>${formatVolume(summary.workingSetVolume)} volume</span></span></span><span class="history-card-arrow" aria-hidden="true">→</span></button>`;
+      return `<button type="button" class="history-archive-card" data-history-id="${context.escapeHtml(workout.id)}" aria-label="Open ${context.escapeHtml(label)} from ${context.escapeHtml(formatArchiveDate(workout.completedAt))}"><span class="history-date-block"><strong>${formatDay(workout.completedAt)}</strong><span>${formatWeekday(workout.completedAt)}</span></span><span class="history-archive-card-main"><span class="history-card-title"><strong>${context.escapeHtml(label)}</strong>${workout.entryMethod === 'retrospective' ? '<span class="entered-later">Entered later</span>' : ''}${recordCount ? `<span class="pr-badge">${recordCount} record${recordCount === 1 ? '' : 's'}</span>` : ''}</span><span class="history-card-date">${context.escapeHtml(formatArchiveDate(workout.completedAt))}</span><span class="history-card-metrics"><span>${formatDuration(summary.durationSeconds)}</span><span>${summary.workingSetCount} working set${summary.workingSetCount === 1 ? '' : 's'}</span><span>${historyVolume(summary, null)} volume</span></span></span><span class="history-card-arrow" aria-hidden="true">→</span></button>`;
     }).join('')}</div></section>`).join('');
   }
 
@@ -623,7 +641,7 @@ window.workoutProgress = (() => {
     if (!sessions.length) {
       content.innerHTML = '<div class="empty">No completed working sets for this exercise yet.</div>';
     } else {
-      const best = bestSetAcross(sessions, exercise);
+      const best = bestSetAcross(sessions);
       const latest = sessions[0];
       const record = currentRecordFor(exercise);
       const workloadFamily = sessions.find(session => session.workloadFamily)?.workloadFamily || null;
@@ -635,17 +653,19 @@ window.workoutProgress = (() => {
         const sessionMeta = WORKLOAD_FAMILY_META[session.workloadFamily];
         const sessionWorkload = !sessionMeta
           ? 'No load-volume trend for this measurement contract'
-          : session.workload === null
-            ? `${sessionMeta.label} unavailable · no bodyweight at workout`
-            : `${formatLoadVolume(session.workload)} ${sessionMeta.label.toLowerCase()}`;
-        return `<article class="progress-session"><div><strong>${context.fmtDate(session.date)}</strong><small>${session.sets.length} working set${session.sets.length === 1 ? '' : 's'} · ${sessionWorkload}</small></div><div class="progress-session-meta"><strong>${context.escapeHtml(setLoadLabel(session.best))} × ${session.best.reps}</strong><small>${session.estimated1RM === null ? 'e1RM unavailable for this measurement contract or session context' : `${units.formatLoad(session.estimated1RM, state())} e1RM`}</small></div><details><summary>View ${session.sets.length} working sets</summary><ul>${session.sets.map((set, index) => `<li>Set ${index + 1}: ${context.escapeHtml(setLoadLabel(set))} × ${set.reps} reps</li>`).join('')}</ul><button type="button" class="ghost compact" data-workload-history="${context.escapeHtml(session.workoutId)}">Full workout →</button></details></article>`;
+          : session.workload !== null
+            ? `${formatLoadVolume(session.workload)} ${sessionMeta.label.toLowerCase()}`
+            : session.missingMeasurementCount
+              ? `${Number.isFinite(session.knownWorkload) ? formatLoadVolume(session.knownWorkload) + ' known subtotal' : 'Workload unavailable'} · missing measurements`
+              : `${sessionMeta.label} unavailable · no bodyweight at workout`;
+        return `<article class="progress-session"><div><strong>${context.fmtDate(session.date)}</strong><small>${session.sets.length} working set${session.sets.length === 1 ? '' : 's'} · ${sessionWorkload}</small></div><div class="progress-session-meta"><strong>${context.escapeHtml(setLabel(exercise, session.best))}</strong><small>${session.estimated1RM === null ? 'e1RM unavailable for this measurement contract or session context' : `${units.formatLoad(session.estimated1RM, state())} e1RM`}</small></div><details><summary>View ${session.sets.length} working sets</summary><ul>${session.sets.map((set, index) => `<li>Set ${index + 1}: ${context.escapeHtml(setLabel(exercise, set))}</li>`).join('')}</ul><button type="button" class="ghost compact" data-workload-history="${context.escapeHtml(session.workoutId)}">Full workout →</button></details></article>`;
       }).join('');
-      const e1rmChart = sessions.some(session => session.estimated1RM === null) ? '' : progressChart(sessions);
+      const e1rmChart = sessions.some(session => session.missingMeasurementCount || session.estimated1RM === null) ? '' : progressChart(sessions);
       const historyWorkload = workloadMeta
         ? totalWorkload === null ? `${sessions.length} sessions · workload has gaps` : `${sessions.length} sessions · ${formatLoadVolume(totalWorkload)}`
         : `${sessions.length} sessions · no load-volume family`;
       const recordQualification = workloadFamily === 'machine_indicated' ? '<p class="record-qualification">Profile-local, exact-exercise indicated load. It does not claim equivalent resistance across machines, gyms, pulleys, attachments, or calibration.</p>' : '';
-      content.innerHTML = `<div class="history-summary-grid progress-summary-grid"><div><span>Best set</span><strong>${context.escapeHtml(setLoadLabel(best))} × ${Number(best.reps)}</strong></div><div><span>${context.escapeHtml(record?.recordLabel || 'Performance Record')}</span><strong>${context.escapeHtml(recordValue(record))}</strong></div><div><span>Training history</span><strong>${historyWorkload}</strong></div></div>${recordQualification}${exerciseWorkloadMarkup(exerciseId)}<div class="progress-trend-note"><strong>${latest.estimated1RM === null ? 'e1RM unavailable' : `${units.formatLoad(latest.estimated1RM, state())} latest e1RM`}</strong><span>${trendText(sessions)}</span></div>${workloadChart(sessions, workloadFamily)}${e1rmChart}<div class="progress-recent-head"><span class="label">Recent work</span><h3>Session-by-session</h3></div><div class="progress-session-list">${recent}</div>`;
+      content.innerHTML = `<div class="history-summary-grid progress-summary-grid"><div><span>${context.performanceSetCaption(best, sessions.some(session => session.missingMeasurementCount))}</span><strong>${context.escapeHtml(setLabel(exercise, best))}</strong></div><div><span>${context.escapeHtml(record?.recordLabel || 'Performance Record')}</span><strong>${context.escapeHtml(recordValue(record))}</strong></div><div><span>Training history</span><strong>${historyWorkload}</strong></div></div>${recordQualification}${exerciseWorkloadMarkup(exerciseId)}<div class="progress-trend-note"><strong>${latest.estimated1RM === null ? 'e1RM unavailable' : `${units.formatLoad(latest.estimated1RM, state())} latest e1RM`}</strong><span>${trendText(sessions)}</span></div>${workloadChart(sessions, workloadFamily)}${e1rmChart}<div class="progress-recent-head"><span class="label">Recent work</span><h3>Session-by-session</h3></div><div class="progress-session-list">${recent}</div>`;
     }
 
     const { dialog } = elements();
