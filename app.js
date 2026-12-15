@@ -148,7 +148,7 @@ const retrospectiveApi=window.bigGainsRetrospective.create({
   units:unitsApi,
   localDateKey,lastPerformance,estimate1RM,workoutLabel:completionWorkoutLabel,loadModeFor:exerciseCatalog.loadModeFor,measurementFor:exerciseCatalog.measurementFor,inputFieldsFor:exerciseCatalog.inputFieldsFor,
   canCompleteSet:isCompletableSet,metricsForSet:(exercise,set)=>analyticsApi.metricsForSet(set,{...analyticsOptions(),exercise}),
-  getState:()=>state,getSelectedDateKey:()=>calendarSelectedKey,saveState,derivePersonalRecords,
+  getState:()=>state,getSelectedDateKey:()=>calendarSelectedKey,saveState:()=>saveState(),derivePersonalRecords,
   afterSave:(dateKey,workoutId)=>{calendarSelectedKey=dateKey;calendarMonth=new Date(`${dateKey}T12:00:00`);try{sessionStorage.setItem(calendarSavedKey,dateKey);}catch{}renderAll();document.dispatchEvent(new CustomEvent('big-gains-workout-saved',{detail:{workoutId,entryMethod:'retrospective'}}));window.bigGainsViewShell?.showView('progress',{workout:false,historyView:'calendar'});},
   afterUpdate:(dateKey,workoutId)=>{calendarSelectedKey=dateKey;calendarMonth=new Date(`${dateKey}T12:00:00`);try{sessionStorage.setItem(calendarSavedKey,dateKey);}catch{}renderAll();const returnView=historyEditReturnView;historyEditReturnView=null;if(returnView)window.bigGainsViewShell?.showView('progress',{workout:false,historyView:returnView});openHistory(workoutId,returnView);document.dispatchEvent(new CustomEvent('big-gains-workout-updated',{detail:{workoutId}}));}
 });
@@ -221,26 +221,30 @@ function formatAnalyticsVolume(value,kind=null){return value===null?'—':unitsA
 function estimate1RM(w,r){return analyticsApi.estimate1RM(w,r);}
 function isCompletableSet(exercise,set){return BigGainsWorkoutSessionController.isCompletableSet(exercise,set,exerciseCatalog.measurementFor(exercise));}
 function effectiveExerciseUnit(exercise){return unitsApi.effectiveUnitFor(exercise,state);}
-function formatLoggedField(field,value,measurement){
+function formatLoggedField(field,value,measurement,unit=null){
   if(field.name!=='weight')return `${value}${field.unit?` ${field.unit}`:''}${field.name==='reps'?' reps':''}`;
   const {resistanceSemantics,loadBasis}=measurement?.loadSemantics||{};
-  if(resistanceSemantics==='bodyweight_plus_external')return value>0?`Bodyweight + ${unitsApi.formatLoad(value,state)}`:'Bodyweight';
-  if(resistanceSemantics==='assistance')return `${unitsApi.formatLoad(value,state)} assistance`;
+  if(resistanceSemantics==='bodyweight_plus_external')return value>0?`Bodyweight + ${unitsApi.formatLoad(value,state,{unit})}`:'Bodyweight';
+  if(resistanceSemantics==='assistance')return `${unitsApi.formatLoad(value,state,{unit})} assistance`;
   const suffix=loadBasis==='per_hand'?' per hand':loadBasis==='per_side'?' per side':'';
-  return unitsApi.formatLoad(value,state,{suffix});
+  return unitsApi.formatLoad(value,state,{unit,suffix});
 }
-function formatLoggedFields(exercise,set){const measurement=exerciseCatalog.measurementFor(exercise);return exerciseCatalog.inputFieldsFor(exercise).map(field=>formatLoggedField(field,Number(set?.[field.name])||0,measurement));}
-function formatLoggedSet(exercise,set){const fields=exerciseCatalog.inputFieldsFor(exercise),values=formatLoggedFields(exercise,set),repsIndex=fields.findIndex(field=>field.name==='reps');if(repsIndex>=0){const reps=Number(set?.reps)||0,other=values.filter((_,index)=>index!==repsIndex);return `${other.join(' · ')||'Bodyweight'} × ${reps}`;}return values.join(' · ');}
-function formatLoggedLoad(exercise,set){const measurement=exerciseCatalog.measurementFor(exercise);if(measurement?.loadSemantics?.resistanceSemantics==='bodyweight_only')return 'Bodyweight';return formatLoggedFields(exercise,set)[0]||'Recorded';}
+function formatLoggedSet(exercise,set){return formatHistoricalSet(exercise,set);}
+function performanceSetCaption(set,partial=false){
+  // Timed and distance work has no strength ranking. Assistance needs a known system load.
+  if(!Number.isFinite(set?.reps)||(set.resistanceSemantics==='assistance'&&!Number.isFinite(set.effectiveLoad)))return 'Recorded set';
+  return partial?'Best measured set':'Best set';
+}
 function fmtWorkoutContext(iso){return new Intl.DateTimeFormat('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}).format(new Date(iso));}
 function displayWorkout(day){return day==='Legs'?'Legs + Core':(DEFAULT_ROUTINES[day]?.label||day);}
 function completionWorkoutLabel(day){return PROFILE.routines?.[day]?.label||({Legs:'Legs + Core',FullBody:'Full Body',Cardio:'Conditioning',PilatesPull:'Pilates + Pull',LegsLowImpact:'Legs + Low-Impact Class',PilatesCardioAccessory:'Pilates + Cardio + Accessories',Optional:'Optional Movement'})[day]||day;}
 function renderGreeting(){const h=new Date().getHours(),selector=$('profileSelect'),switcher=selector?.closest('.profile-switcher');$('greeting').textContent=bigGainsAccounts.runtime.kind==='guest'?'Welcome to Big Gains.':`Good ${h<12?'morning':h<18?'afternoon':'evening'}, ${ACCOUNT.displayName}.`;if(selector){selector.innerHTML=bigGainsAccounts.registry.accounts.map(account=>`<option value="${escapeHtml(account.profileId)}">${escapeHtml(account.displayName)}</option>`).join('');selector.value=PROFILE.id;}if(switcher)switcher.hidden=!bigGainsAccounts.runtime.switcherVisible;const today=todaysWorkout();$('nextWorkout').textContent=displayWorkout(today);document.body.classList.toggle('alexa-mode',PROFILE.capabilities.wellnessPresentation);document.querySelectorAll('[data-profile-only]').forEach(el=>el.hidden=el.dataset.profileOnly!==PROFILE.id);}
 function renderHero(){renderStaleRecovery();const button=$('startWorkout'),note=$('heroNote'),today=todaysWorkout(),wellness=PROFILE.capabilities.wellnessPresentation;if(active){button.disabled=false;button.textContent=`Resume ${displayWorkout(active.type)}`;note.textContent=`Workout in progress · ${active.exercises.length} exercises saved`;return;}if(today==='Rest'){button.disabled=true;button.textContent='Recovery day';note.textContent=wellness?'Rest is part of your plan. Your garden is still safe.':'Recovery supports the work.';return;}button.disabled=false;button.textContent=wellness?'Begin today’s movement':'Start planned workout';note.textContent=wellness?'A gentle plan is ready whenever you are.':'Your plan is ready. Tap once and train.';}
-function renderStats(){$('weeklyWorkouts').textContent=state.workouts.filter(w=>new Date(w.completedAt)>=startOfWeek()).length;$('trainingVolume').innerHTML=progressApi.workloadFamiliesMarkup(state.workouts);$('prCount').textContent=currentPerformanceRecordCount();$('latestWeight').textContent=state.weights[0]?unitsApi.formatBodyweight(state.weights[0].weight,state):'—';}
+function renderStats(){$('weeklyWorkouts').textContent=state.workouts.filter(w=>new Date(w.completedAt)>=startOfWeek()).length;$('trainingVolume').innerHTML=progressApi.workloadFamiliesMarkup(state.workouts);$('prCount').textContent=currentPerformanceRecordCount();const latest=analyticsApi.profileBodyweight(state.weights);$('latestWeight').textContent=latest===null?'—':unitsApi.formatBodyweight(latest,state);}
 
 function renderSettings(){
   const unit=unitsApi.unitFor(state);
+  $('weightEntryUnit').textContent='('+unit+')';
   const unitChoice=document.querySelector(`#weightUnitChoice input[value="${unit}"]`);
   if(unitChoice)unitChoice.checked=true;
   if($('settingsProfileName'))$('settingsProfileName').textContent=ACCOUNT.displayName;
@@ -305,27 +309,19 @@ function openActiveExerciseSwap(index){
 }
 function lastPerformance(exerciseId){return analyticsApi.previousPerformance(state.workouts,exerciseId,analyticsOptions());}
 function renderActiveSession(scroll=true){if(!active)return;selectedDay=active.type;$('activePanel').classList.remove('hidden');$('cancelWorkout').classList.remove('hidden');$('cancelWorkout').textContent='Cancel';$('activeWorkoutTitle').textContent=displayWorkout(active.type);if($('activeWorkoutMeta'))$('activeWorkoutMeta').textContent=`${active.exercises.length} movement${active.exercises.length===1?'':'s'} · In progress`;if($('firstWorkoutGuidance'))$('firstWorkoutGuidance').hidden=!(state.onboarding&&state.workouts.length===0);clearInterval(workoutTicker);workoutTicker=setInterval(renderWorkoutClock,1000);renderWorkoutClock();renderActive();renderLibrary();timerController.renderPreferences();timerController.reconcile();if(scroll)window.bigGainsTrainPosition?.requestRestore({fallback:true});}
-function recordedReceiptNumber(value){
-  if(typeof value!=='number'&&(typeof value!=='string'||!value.trim()))return null;
-  const number=Number(value);
-  return Number.isFinite(number)&&number>=0?number:null;
-}
-function recordedReceiptField(source,field){
-  const raw=field.name==='duration'?source.duration??source.durationSeconds:source[field.name];
-  const value=recordedReceiptNumber(raw);
-  return value===0&&!field.mayBeZero?null:value;
-}
-function formatHistoricalSet(exercise,set){
+const recordedReceiptNumber=analyticsApi.recordedNumber;
+const recordedReceiptField=analyticsApi.recordedField;
+function formatHistoricalSet(exercise,set,unit=null){
   const measurement=exerciseCatalog.measurementFor(exercise);
   const fields=exerciseCatalog.inputFieldsFor(exercise);
   const reps=fields.find(field=>field.name==='reps');
   const measurements=fields.filter(field=>field!==reps).map(field=>{
-    const value=recordedReceiptField(set,field);
+    const value=recordedReceiptField(set,field,measurement);
     return {field,value};
   });
   const values=measurements.map(({field,value})=>value===null
     ?`${({weight:'Load',distance:'Distance',duration:'Duration'})[field.name]} not recorded`
-    :formatLoggedField(field,value,measurement));
+    :formatLoggedField(field,value,measurement,unit));
   const additionalValues=['distance','duration'].filter(name=>!fields.some(field=>field.name===name)).flatMap(name=>{
     const value=recordedReceiptField(set,{name});
     if(value===null)return [];
@@ -336,7 +332,7 @@ function formatHistoricalSet(exercise,set){
     // Keep the entered facts for unresolvable names without assigning a catalog model.
     const load=recordedReceiptNumber(set.weight),repetitions=recordedReceiptField(set,reps);
     const entered=[
-      ...(load===null?[]:[unitsApi.formatLoad(load,state)]),
+      ...(load===null?[]:[unitsApi.formatLoad(load,state,{unit})]),
       ...(repetitions===null?[]:[`${repetitions} reps`]),
       ...additionalValues
     ];
@@ -350,37 +346,13 @@ function formatHistoricalSet(exercise,set){
   }
   return [...values,...additionalValues].join(' · ');
 }
-function historicalReceiptDuration(workout){
-  const stored=recordedReceiptNumber(workout.durationSeconds);
-  if(stored>0)return Math.round(stored);
-  // Retrospective duration is optional and stored as zero when left blank.
-  const start=workout.startedAt==null?NaN:new Date(workout.startedAt).getTime();
-  const end=new Date(workout.completedAt).getTime();
-  return end>start?Math.floor((end-start)/1000):null;
-}
-function historicalReceiptMetrics(workout){
-  let limited=false;
-  // Keep exercise and set indexes intact for the record-event source references.
-  const sessions=state.workouts.map(session=>{
-    const exercises=session.exercises.map(exercise=>{
-      const measurement=exerciseCatalog.measurementFor(exercise);
-      const fields=exerciseCatalog.inputFieldsFor(exercise);
-      const sets=exercise.sets.map(set=>{
-        if(!set.completed||set.warmup)return set;
-        if(measurement&&fields.every(field=>recordedReceiptField(set,field)!==null))return set;
-        if(session===workout)limited=true;
-        return {...set,completed:false};
-      });
-      return {...exercise,sets};
-    });
-    return {...session,exercises};
-  });
-  const index=state.workouts.indexOf(workout);
-  return {
-    limited,
-    workloadWorkout:sessions[index],
-    events:derivePersonalRecords(sessions).workoutRecordEvents?.[workout.id]||[]
-  };
+function receiptMetrics(workout){
+  const options=analyticsOptions();
+  const limited=workout.exercises.some(exercise=>exercise.sets.some(set=>
+    set.completed&&!set.warmup&&(!exerciseCatalog.measurementFor(exercise)||
+      !analyticsApi.hasRecordedMeasurements(exercise,set,options))));
+  // Analyze the real rows, keeping missing measurements visible and indexes stable.
+  return {limited,events:derivePersonalRecords().workoutRecordEvents?.[workout.id]||[]};
 }
 function renderReceiptContents(workout,{historical=false}={}){
   const detail=$('completionDetail');
@@ -401,13 +373,11 @@ function renderReceiptContents(workout,{historical=false}={}){
   $('completionExercisesList').replaceChildren();
   $('completionWorkoutNote').replaceChildren();
   try{
-    const {limited,workloadWorkout,events}=historical?historicalReceiptMetrics(workout):{
-      limited:false,workloadWorkout:workout,events:derivePersonalRecords().workoutRecordEvents?.[workout.id]||[]
-    };
+    const {limited,events}=receiptMetrics(workout);
     const exercisesInWorkout=workout.exercises||[];
     const completedSets=exercisesInWorkout.flatMap(exercise=>(exercise.sets||[]).filter(set=>set.completed===true));
     const warmups=completedSets.filter(set=>set.warmup===true).length;
-    const seconds=historical?historicalReceiptDuration(workout):analyticsApi.durationSeconds(workout);
+    const seconds=analyticsApi.durationSeconds(workout);
     const hours=Math.floor(seconds/3600);
     $('completionWorkoutType').textContent=completionWorkoutLabel(workout.type);
     $('completionDate').textContent=fmtWorkoutContext(workout.completedAt);
@@ -418,7 +388,7 @@ function renderReceiptContents(workout,{historical=false}={}){
     $('completionWorkingSets').textContent=String(completedSets.length-warmups);
     $('completionWarmups').textContent=String(warmups);
     // This existing renderer keeps external, indicated and modeled workloads separate.
-    $('completionVolume').innerHTML=progressApi.workloadFamiliesMarkup([workloadWorkout]);
+    $('completionVolume').innerHTML=progressApi.workloadFamiliesMarkup([workout]);
     $('completionWorkloadNote').hidden=!limited;
     $('completionPrCount').textContent=String(events.length);
     $('completionPrCopy').textContent=events.length?`${events.length} new record${events.length===1?'':'s'}.`:'';
@@ -546,7 +516,7 @@ function editTarget(input) {
   const set = field ? exercise.sets[Number(si)] : null;
   if (field && !set) return null;
   const name = field || (sessionNote !== undefined ? 'note' : 'cue');
-  const value = set ? set[name] : name === 'note' ? exercise.note : state.exercisePreferences[exercise.id]?.cue;
+  const value = set ? (name === 'duration' ? set.duration ?? set.durationSeconds : set[name]) : name === 'note' ? exercise.note : state.exercisePreferences[exercise.id]?.cue;
   const unit = name === 'weight' ? effectiveExerciseUnit(exercise) : null;
   const accepted = unit ? unitsApi.inputValue(value, state, { unit }) : value;
   return { owner: active, exercise, set, index, setIndex: Number(si), name, value, unit, accepted: String(accepted ?? '') };
@@ -723,16 +693,21 @@ function renderWorkoutClock(){renderStaleRecovery();if(active)$('workoutClock').
 function stepper(field,ei,si,value,step,options){return workoutControlsApi.renderStepper(field,ei,si,value,step,options);}
 function unitStepper(field,exerciseIndex,setIndex,value,step,options={}){if(field!=='weight')return stepper(field,exerciseIndex,setIndex,value,step,options);const unit=effectiveExerciseUnit(active?.exercises?.[exerciseIndex]);return stepper(field,exerciseIndex,setIndex,unitsApi.inputValue(value,state,{unit}),unitsApi.inputStep(step,state,{unit}),{...options,unit,adjustStep:step});}
 function performanceDeltaForDisplay(current,previous){const result=analyticsApi.performanceDelta(current,previous,analyticsOptions());if(result?.improvement?.kind!=='weight')return result;return {...result,improvement:{...result.improvement,label:`+${unitsApi.formatLoad(result.improvement.value,state,{unit:effectiveExerciseUnit(current)})}`}};}
-function renderActive(){const result=workoutControlsApi.renderActive({activeWorkout:active,box:$('activeExercises'),finishButton:$('finishWorkout'),summaryBox:$('workoutSummary'),lastPerformance,performanceDelta:performanceDeltaForDisplay,estimate1RM,escapeHtml,stepper:unitStepper,loadModeFor:exerciseCatalog.loadModeFor,inputFieldsFor:exerciseCatalog.inputFieldsFor,setSummaryFor:exercise=>analyticsApi.setSummary(exercise,analyticsOptions()),unitFor:effectiveExerciseUnit,supportsWarmup:exercise=>['load_reps','assistance_reps'].includes(exerciseCatalog.measurementFor(exercise)?.trackingModel),formatLoad:(value,exercise)=>unitsApi.formatLoad(value,state,{unit:effectiveExerciseUnit(exercise)}),formatWorkload:(value,kind,exercise)=>unitsApi.formatWorkload(value,state,{kind,unit:effectiveExerciseUnit(exercise)}),guidanceMarkupFor:exercise=>goalsTrainGuidance.render(exercise,escapeHtml,effectiveExerciseUnit(exercise))});notesApi.renderActiveNotes({activeWorkout:active,box:$('activeExercises'),state,defaultRest:DEFAULT_REST,escapeHtml});restoreEditControls();progressApi.afterActiveRender({activeWorkout:active});window.bigGainsTrainPosition?.afterRender();renderStaleRecovery();return result;}
+function renderActive(){const result=workoutControlsApi.renderActive({activeWorkout:active,box:$('activeExercises'),finishButton:$('finishWorkout'),summaryBox:$('workoutSummary'),lastPerformance,performanceSetCaption,formatSet:(exercise,set)=>formatHistoricalSet(exercise,set,effectiveExerciseUnit(exercise)),performanceDelta:performanceDeltaForDisplay,estimate1RM,escapeHtml,stepper:unitStepper,loadModeFor:exerciseCatalog.loadModeFor,inputFieldsFor:exerciseCatalog.inputFieldsFor,setSummaryFor:exercise=>analyticsApi.setSummary(exercise,analyticsOptions()),unitFor:effectiveExerciseUnit,supportsWarmup:exercise=>['load_reps','assistance_reps'].includes(exerciseCatalog.measurementFor(exercise)?.trackingModel),formatLoad:(value,exercise)=>unitsApi.formatLoad(value,state,{unit:effectiveExerciseUnit(exercise)}),formatWorkload:(value,kind,exercise)=>unitsApi.formatWorkload(value,state,{kind,unit:effectiveExerciseUnit(exercise)}),guidanceMarkupFor:exercise=>goalsTrainGuidance.render(exercise,escapeHtml,effectiveExerciseUnit(exercise))});notesApi.renderActiveNotes({activeWorkout:active,box:$('activeExercises'),state,defaultRest:DEFAULT_REST,escapeHtml});restoreEditControls();progressApi.afterActiveRender({activeWorkout:active});window.bigGainsTrainPosition?.afterRender();renderStaleRecovery();return result;}
 function startRestTimer(exerciseIndex){return timerController.start(exerciseIndex);}
 function acknowledgeTimerReady(){return timerController.acknowledgeReady();}
 function discardWorkout(){return workoutSessionController.discard();}
 function finishWorkout(){return workoutSessionController.complete();}
 function historyProgramOriginLabel(workout){const origin=BigGainsProgramOrigin.normalize(workout?.programOrigin,{accountId:ACCOUNT.accountId,profileId:PROFILE.id});if(!origin)return '';const capture=BigGainsProgramModel.normalizeCapture(state.programCapture,{accountId:ACCOUNT.accountId,profileId:PROFILE.id,catalog:exerciseCatalog}),program=capture.programVersions.find(version=>version.programVersionId===origin.programVersionId),routine=capture.routineVersions.find(version=>version.routineVersionId===origin.routineVersionId);return `${program?.name||'Program session'}${program?.versionNumber?` v${program.versionNumber}`:''} · ${routine?.label||'Pinned Routine'} · Cycle ${origin.cycleNumber} · Slot ${origin.slotIndex+1}`;}
-function renderHistory(){const box=$('history');if(!state.workouts.length){box.className='history-list empty';box.textContent='Your completed workouts will appear here.';return;}const recordCounts=derivePersonalRecords().workoutRecordCounts;box.className='history-list';box.innerHTML=state.workouts.slice(0,20).map(w=>{const recordCount=Number(recordCounts[w.id]||0);return `<button type="button" class="history-item" data-history-id="${w.id}"><div><strong>${escapeHtml(completionWorkoutLabel(w.type))}</strong><small>${fmtDate(w.completedAt)} · ${(w.exercises||[]).flatMap(e=>e.sets||[]).length} sets · ${fmtTime(analyticsApi.durationSeconds(w))}</small>${w.entryMethod==='retrospective'?'<span class="entered-later">Entered later</span>':''}<div class="history-open">View full workout →</div></div><div class="history-meta"><strong>${formatAnalyticsVolume(volumeForWorkout(w))}</strong><small>${(w.exercises||[]).length} exercises${recordCount?` · ${recordCount} record${recordCount===1?'':'s'}`:''}</small></div></button>`;}).join('');}
+function historyDuration(seconds){return seconds===null?'Not recorded':fmtTime(seconds);}
+function historyWorkload(summary){
+  if(summary.workingSetVolume===null&&Number.isFinite(summary.knownWorkload))return `${formatAnalyticsVolume(summary.knownWorkload,summary.workingSetVolumeKind)} known subtotal`;
+  return formatAnalyticsVolume(summary.workingSetVolume,summary.workingSetVolumeKind);
+}
+function renderHistory(){const box=$('history');if(!state.workouts.length){box.className='history-list empty';box.textContent='Your completed workouts will appear here.';return;}const recordCounts=derivePersonalRecords().workoutRecordCounts;box.className='history-list';box.innerHTML=state.workouts.slice(0,20).map(w=>{const summary=analyticsApi.workoutSummary(w,analyticsOptions()),recordCount=Number(recordCounts[w.id]||0);return `<button type="button" class="history-item" data-history-id="${w.id}"><div><strong>${escapeHtml(completionWorkoutLabel(w.type))}</strong><small>${fmtDate(w.completedAt)} · ${summary.workingSetCount} working sets · ${historyDuration(summary.durationSeconds)}</small>${w.entryMethod==='retrospective'?'<span class="entered-later">Entered later</span>':''}<div class="history-open">View full workout →</div></div><div class="history-meta"><strong>${historyWorkload(summary)}</strong><small>${(w.exercises||[]).length} exercises${recordCount?` · ${recordCount} record${recordCount===1?'':'s'}`:''}</small></div></button>`;}).join('');}
 function calendarWorkoutsByDay(){return state.workouts.reduce((days,workout)=>{const key=localDateKey(workout.completedAt);(days[key]||(days[key]=[])).push(workout);return days;},{});}
 function renderCalendar(){if(!$('trainingCalendar'))return;const byDay=calendarWorkoutsByDay(),year=calendarMonth.getFullYear(),month=calendarMonth.getMonth(),first=new Date(year,month,1),gridStart=new Date(year,month,1-first.getDay()),todayKey=localDateKey(new Date()),monthLabel=new Intl.DateTimeFormat('en-US',{month:'long',year:'numeric'}).format(first);$('calendarMonthHeading').textContent=monthLabel;$('logRetrospectiveWorkout').hidden=calendarSelectedKey>todayKey;$('trainingCalendar').innerHTML=Array.from({length:42},(_,index)=>{const date=new Date(gridStart);date.setDate(gridStart.getDate()+index);const key=localDateKey(date),workouts=byDay[key]||[],label=new Intl.DateTimeFormat('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'}).format(date);return `<button type="button" class="calendar-date${date.getMonth()!==month?' other-month':''}" role="gridcell" data-calendar-date="${key}" aria-label="${escapeHtml(label)}${workouts.length?`, ${workouts.length} workout${workouts.length===1?'':'s'}`:', no training logged'}" aria-selected="${key===calendarSelectedKey}"${key===todayKey?' aria-current="date"':''}><span>${date.getDate()}</span><span class="calendar-marker" aria-hidden="true">${workouts.slice(0,3).map(()=>'<i></i>').join('')}${workouts.length>3?`<small class="calendar-count">+${workouts.length-3}</small>`:''}</span></button>`;}).join('');renderCalendarDay(byDay[calendarSelectedKey]||[]);}
-function renderCalendarDay(workouts){const [year,month,day]=calendarSelectedKey.split('-').map(Number),date=new Date(year,month-1,day);$('calendarDayHeading').textContent=new Intl.DateTimeFormat('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'}).format(date);const box=$('calendarDayWorkouts');if(!workouts.length){box.className='calendar-empty';box.textContent='No training logged';return;}const recordCounts=derivePersonalRecords().workoutRecordCounts;box.className='calendar-day-list';box.innerHTML=workouts.slice().sort((a,b)=>new Date(a.completedAt)-new Date(b.completedAt)).map(workout=>{const summary=analyticsApi.workoutSummary(workout,analyticsOptions()),recordCount=Number(recordCounts[workout.id]||0);const time=new Intl.DateTimeFormat('en-US',{hour:'numeric',minute:'2-digit'}).format(new Date(workout.completedAt));return `<button type="button" class="calendar-day-workout" data-history-id="${workout.id}"><span><strong>${escapeHtml(completionWorkoutLabel(workout.type))}</strong>${workout.entryMethod==='retrospective'?'<span class="entered-later">Entered later</span>':''}<small>${escapeHtml(time)} · ${fmtTime(summary.durationSeconds)} · ${summary.exerciseCount} exercises · ${summary.workingSetCount} working sets</small><small>${recordCount} record${recordCount===1?'':'s'} · View full workout →</small></span><span class="calendar-workout-volume"><strong>${formatAnalyticsVolume(summary.workingSetVolume,summary.workingSetVolumeKind)}</strong><small>workload</small></span></button>`;}).join('');}
+function renderCalendarDay(workouts){const [year,month,day]=calendarSelectedKey.split('-').map(Number),date=new Date(year,month-1,day);$('calendarDayHeading').textContent=new Intl.DateTimeFormat('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'}).format(date);const box=$('calendarDayWorkouts');if(!workouts.length){box.className='calendar-empty';box.textContent='No training logged';return;}const recordCounts=derivePersonalRecords().workoutRecordCounts;box.className='calendar-day-list';box.innerHTML=workouts.slice().sort((a,b)=>new Date(a.completedAt)-new Date(b.completedAt)).map(workout=>{const summary=analyticsApi.workoutSummary(workout,analyticsOptions()),recordCount=Number(recordCounts[workout.id]||0);const time=new Intl.DateTimeFormat('en-US',{hour:'numeric',minute:'2-digit'}).format(new Date(workout.completedAt));return `<button type="button" class="calendar-day-workout" data-history-id="${workout.id}"><span><strong>${escapeHtml(completionWorkoutLabel(workout.type))}</strong>${workout.entryMethod==='retrospective'?'<span class="entered-later">Entered later</span>':''}<small>${escapeHtml(time)} · ${historyDuration(summary.durationSeconds)} · ${summary.exerciseCount} exercises · ${summary.workingSetCount} working sets</small><small>${recordCount} record${recordCount===1?'':'s'} · View full workout →</small></span><span class="calendar-workout-volume"><strong>${historyWorkload(summary)}</strong><small>workload</small></span></button>`;}).join('');}
 function openHistory(id,originView=null){
   const w=state.workouts.find(x=>x.id===id);
   if(!w)return;
@@ -744,26 +719,27 @@ function openHistory(id,originView=null){
   closeButton.textContent=historyView==='calendar'?'← Calendar':archiveOpen?'← History':'Close';
   closeButton.setAttribute('aria-label',historyView==='calendar'?'Back to History Calendar':archiveOpen?'Back to workout history':'Close workout detail');
   const exercises=(w.exercises||[]).map((e,exerciseIndex)=>{
-    const best=analyticsApi.bestWorkingSet(e,historicalOptions),exerciseId=e.definitionId||e.id,exerciseSummary=analyticsApi.setSummary(e,historicalOptions);
+    const exerciseId=e.definitionId||e.id,exerciseSummary=analyticsApi.setSummary(e,historicalOptions),best=exerciseSummary.bestWorkingSet;
     let workingSetIndex=0;
     const sets=(e.sets||[]).map((s,setIndex)=>{
+      if(s.completed!==true)return '';
       const isWarmup=s.warmup===true;
       if(!isWarmup)workingSetIndex+=1;
       const setLabel=isWarmup?'Warm-up':`Set ${workingSetIndex}`;
-      const setValue=formatLoggedSet(e,s);
-      const hasReps=exerciseCatalog.inputFieldsFor(e).some(field=>field.name==='reps');
-      const valueMarkup=hasReps?`<strong>${escapeHtml(formatLoggedLoad(e,s))}</strong> <strong><span aria-hidden="true">× </span>${Number(s?.reps)||0}<small> reps</small></strong>`:`<strong>${escapeHtml(setValue)}</strong>`;
+      const setValue=formatHistoricalSet(e,s);
+      const [,load,reps]=/^(.*) × (\d+(?:\.\d+)?)$/.exec(setValue)||[];
+      const valueMarkup=reps?`<strong>${escapeHtml(load)}</strong> <strong><span aria-hidden="true">× </span>${escapeHtml(reps)}<small> reps</small></strong>`:`<strong>${escapeHtml(setValue)}</strong>`;
       const recordEvents=workoutEvents.filter(event=>event.source?.exerciseIndex===exerciseIndex&&event.source?.setIndex===setIndex);
-      const badges=[...(best?.id===s.id&&!isWarmup&&best.estimated1RM!==null?['<span class="best-chip">BEST</span>']:[]),...recordEvents.map(event=>`<span class="record-chip ${event.recordType==='indicated_load'?'is-load':'is-e1rm'}">${escapeHtml(event.shortLabel)}</span>`)].join('');
+      const badges=[...(best&&best.id===s.id&&!isWarmup&&best.estimated1RM!==null?['<span class="best-chip">BEST</span>']:[]),...recordEvents.map(event=>`<span class="record-chip ${event.recordType==='indicated_load'?'is-load':'is-e1rm'}">${escapeHtml(event.shortLabel)}</span>`)].join('');
       return `<div class="history-set ${isWarmup?'is-warmup':'is-working'}" aria-label="${escapeHtml(`${setLabel}, ${setValue}`)}"><span class="history-set-type">${setLabel}</span><div class="history-set-value">${valueMarkup}</div><span class="history-set-status">${badges}</span></div>`;
     }).join('');
     const workloadLabel=exerciseSummary.workingSetVolumeKind==='indicated_load'?'indicated workload':exerciseSummary.workingSetVolumeKind==='external_load'?'external-load volume':exerciseSummary.workingSetVolumeKind==='modeled_system_load'?'modeled system volume':'workload';
-    return `<article class="history-exercise" data-exercise-id="${escapeHtml(exerciseId)}"><div class="history-exercise-head"><div><span class="exercise-order">Exercise ${String(exerciseIndex+1).padStart(2,'0')}</span><h3>${escapeHtml(e.name)}</h3><p>${escapeHtml(e.muscle||'Exercise')} · ${escapeHtml(e.equipment||'Movement')}</p></div><div class="history-exercise-volume"><strong>${formatAnalyticsVolume(exerciseSummary.workingSetVolume,exerciseSummary.workingSetVolumeKind)}</strong><span>${workloadLabel}</span></div></div><div class="history-set-columns" aria-hidden="true"><span>Type</span><span>Entered values</span><span></span></div><div class="history-sets">${sets||'<div class="history-sets-empty">No completed sets recorded.</div>'}</div></article>`;
+    return `<article class="history-exercise" data-exercise-id="${escapeHtml(exerciseId)}"><div class="history-exercise-head"><div><span class="exercise-order">Exercise ${String(exerciseIndex+1).padStart(2,'0')}</span><h3>${escapeHtml(e.name)}</h3><p>${escapeHtml(e.muscle||'Exercise')} · ${escapeHtml(e.equipment||'Movement')}</p></div><div class="history-exercise-volume"><strong>${historyWorkload(exerciseSummary)}</strong><span>${workloadLabel}</span></div></div><div class="history-set-columns" aria-hidden="true"><span>Type</span><span>Entered values</span><span></span></div><div class="history-sets">${sets||'<div class="history-sets-empty">No completed sets recorded.</div>'}</div></article>`;
   }).join('');
   const content=$('historyDialogContent');
   const programOriginLabel=historyProgramOriginLabel(w);
   const recordSummary=workoutEvents.map(event=>`<span><strong>${escapeHtml(event.exerciseName)}</strong> · ${escapeHtml(event.shortLabel)}: ${escapeHtml(unitsApi.formatLoad(event.observedValue,state))}</span>`).join('');
-  content.innerHTML=`${w.entryMethod==='retrospective'?'<div class="history-origin-chip">Entered later</div>':''}${programOriginLabel?`<div class="history-origin-chip">${escapeHtml(programOriginLabel)}</div>`:''}<div class="history-summary-grid"><div><span>Duration</span><strong>${fmtTime(summary.durationSeconds)}</strong></div><div><span>Exercises</span><strong>${summary.exerciseCount}</strong></div><div><span>Working sets</span><strong>${summary.workingSetCount}</strong></div></div><section class="session-workload-detail" aria-label="Session workload">${progressApi.workloadFamiliesMarkup([w])}</section>${workoutEvents.length?`<div class="history-pr-callout"><span class="pr-badge">${workoutEvents.length} record${workoutEvents.length===1?'':'s'}</span><div class="history-record-list">${recordSummary}</div></div>`:''}${w.note?`<div class="history-note history-workout-note"><span>Workout note</span><p>${escapeHtml(w.note)}</p></div>`:''}<div class="history-detail-heading"><span class="label">Exercise breakdown</span><h3>${(w.exercises||[]).length} movement${(w.exercises||[]).length===1?'':'s'}, in workout order</h3></div><div class="history-detail-list">${exercises||'<div class="history-detail-empty">No exercises were recorded for this workout.</div>'}</div>`;
+  content.innerHTML=`${w.entryMethod==='retrospective'?'<div class="history-origin-chip">Entered later</div>':''}${programOriginLabel?`<div class="history-origin-chip">${escapeHtml(programOriginLabel)}</div>`:''}<div class="history-summary-grid"><div><span>Duration</span><strong>${historyDuration(summary.durationSeconds)}</strong></div><div><span>Exercises</span><strong>${summary.exerciseCount}</strong></div><div><span>Working sets</span><strong>${summary.workingSetCount}</strong></div></div><section class="session-workload-detail" aria-label="Session workload">${progressApi.workloadFamiliesMarkup([w])}</section>${workoutEvents.length?`<div class="history-pr-callout"><span class="pr-badge">${workoutEvents.length} record${workoutEvents.length===1?'':'s'}</span><div class="history-record-list">${recordSummary}</div></div>`:''}${w.note?`<div class="history-note history-workout-note"><span>Workout note</span><p>${escapeHtml(w.note)}</p></div>`:''}<div class="history-detail-heading"><span class="label">Exercise breakdown</span><h3>${(w.exercises||[]).length} movement${(w.exercises||[]).length===1?'':'s'}, in workout order</h3></div><div class="history-detail-list">${exercises||'<div class="history-detail-empty">No exercises were recorded for this workout.</div>'}</div>`;
   notesApi.renderHistoryNotes({workout:w,container:content,escapeHtml});
   const dialog=$('historyDialog');
   dialog.dataset.workoutId=w.id;
@@ -787,7 +763,121 @@ function openRoutineExercisePicker(index=null){const current=index===null?null:r
 function closeRoutineEditor(){const d=$('routineDialog');if(d.close)d.close();else d.removeAttribute('open');}
 function saveRoutine(){state.customRoutines[routineDraftDay]=routineDraft.map(entry=>({exerciseId:entry.exerciseId,workingSets:Math.min(12,Math.max(1,Math.round(Number(entry.workingSets)||3))),targetReps:String(entry.targetReps||'').trim().slice(0,20)}));saveState();renderLibrary();closeRoutineEditor();}
 function resetRoutine(){const button=$('resetRoutine'),now=Date.now(),customized=Object.hasOwn(state.customRoutines||{},routineDraftDay);if(customized&&now>=routineResetArmedUntil){routineResetArmedUntil=now+3500;button.textContent='Tap again to restore';button.classList.add('danger','is-confirming');button.setAttribute('aria-label',`Confirm: Restore the original ${displayWorkout(routineDraftDay)} routine?`);clearTimeout(routineResetTimer);routineResetTimer=setTimeout(()=>{if(Date.now()>=routineResetArmedUntil){routineResetArmedUntil=0;button.textContent='Restore original';button.classList.remove('danger','is-confirming');button.removeAttribute('aria-label');}},3600);return false;}routineResetArmedUntil=0;clearTimeout(routineResetTimer);delete state.customRoutines[routineDraftDay];delete routineVariantSelections[routineDraftDay];routineDraft=routineEngine.getDraft(routineDraftDay);saveState();renderRoutineEditor();renderLibrary();button.textContent='Restore original';button.classList.remove('danger','is-confirming');button.removeAttribute('aria-label');return true;}
-function renderWeights(){const box=$('weightHistory');if(!state.weights.length){box.className='mini-list empty';box.textContent='No weigh-ins yet.';return;}box.className='mini-list';box.innerHTML=state.weights.slice(0,5).map(x=>`<div class="weight-row"><strong>${unitsApi.formatBodyweight(x.weight,state)}</strong><small>${fmtDate(x.date)}</small></div>`).join('');}
+const readingEditor=unitsApi.createReadingEditor({
+  getState:()=>state,
+  canWrite:()=>window.BigGainsBootGate.canRender()&&window.BigGainsRuntimeGate.canInteract()
+    &&bigGainsStatePersistence.writerStatus()==='owned',
+  persist:()=>saveState()
+});
+let weightDraft=null,editedReading=null,renderedWeights=null,weightOwner=null,renderedUnit=null,allReadings=false;
+
+function currentWeightView(){
+  return weightOwner===state&&renderedWeights===state.weights&&renderedUnit===unitsApi.unitFor(state);
+}
+
+function readingError(result){
+  if(result==='stale')return 'The saved profile changed. Reopen this profile before making changes.';
+  if(result==='invalid')return 'Enter a positive weight with up to three decimal places.';
+  return 'Check device storage and try again.';
+}
+function resetWeightDraft(){
+  weightDraft?.cancel();
+  weightDraft=null;
+  $('weightMessage').textContent='';
+}
+function closeReadingEditor(){
+  editedReading?.cancel();
+  editedReading=null;
+  if($('weightEditor').open)$('weightEditor').close();
+}
+function renderWeights(){
+  const rows=state.weights,box=$('weightHistory'),more=$('weightHistoryMore');
+  if(!currentWeightView()){
+    resetWeightDraft();
+    $('bodyweight').value='';
+    closeReadingEditor();
+    $('weightUnitError').textContent='';
+    renderedWeights=rows;
+    weightOwner=state;
+    renderedUnit=unitsApi.unitFor(state);
+    allReadings=false;
+  }
+  more.hidden=rows.length<=5;
+  more.textContent=allReadings?'Show recent weigh-ins':'Show all weigh-ins';
+  box.className=rows.length?'mini-list':'mini-list empty';
+  box.textContent=rows.length?'':'No weigh-ins yet.';
+  const fragment=document.createDocumentFragment();
+  const ordered=rows.slice().sort(analyticsApi.compareReadings);
+  for(const entry of allReadings?ordered:ordered.slice(0,5)){
+    const row=document.createElement('div'),info=document.createElement('div');
+    const weight=document.createElement('strong'),date=document.createElement('small');
+    row.className='weight-row';
+    weight.textContent=unitsApi.formatBodyweight(entry.weight,state);
+    date.textContent=fmtWorkoutContext(entry.date);
+    info.append(weight,date);
+    const button=document.createElement('button');
+    button.type='button';
+    button.className='ghost compact';
+    button.textContent='Edit';
+    button.setAttribute('aria-label','Edit weigh-in, '+weight.textContent+', '+date.textContent);
+    button.addEventListener('click',()=>{
+      if(button.isConnected&&currentWeightView()&&rows===state.weights&&rows.includes(entry))openReadingEditor(entry);
+    });
+    row.append(info,button);
+    fragment.append(row);
+  }
+  box.append(fragment);
+}
+function presentMeasurementChange(message){
+  try{renderAll();}
+  catch(error){
+    console.warn('Saved locally. Measurement display could not refresh.',error);
+    message+=' Reload to refresh the display.';
+  }
+  $('weightMessage').textContent=message;
+}
+function openReadingEditor(entry){
+  const dialog=$('weightEditor'),input=$('weightEditValue');
+  const edit=editedReading=readingEditor.begin(entry);
+  const finish=(action)=>{
+    if(editedReading!==edit||!dialog.open)return;
+    const result=edit.commit(action,input.value);
+    if(result!=='saved'&&result!=='unchanged'){
+      $('weightEditError').textContent='Change not saved. '+readingError(result);
+      return;
+    }
+    closeReadingEditor();
+    if(result==='saved'){
+      presentMeasurementChange(action==='delete'?'Weigh-in deleted.':'Weigh-in updated.');
+      $('bodyweight').focus({preventScroll:true});
+    }
+  };
+  $('weightEditorDate').textContent=fmtWorkoutContext(entry.date);
+  $('weightEditLabel').querySelector('span').textContent='Bodyweight in '+edit.unit;
+  input.value=unitsApi.inputValue(entry.weight,state);
+  $('weightEditError').textContent='';
+  const confirm=deleting=>{
+    $('weightEditLabel').hidden=$('weightEditSave').hidden=$('weightEditDelete').hidden=deleting;
+    $('weightConfirmDelete').hidden=$('weightDeletePrompt').hidden=!deleting;
+    input.disabled=deleting;
+  };
+  confirm(false);
+  $('weightEditForm').onsubmit=e=>{
+    e.preventDefault();
+    if(!input.disabled)finish('save');
+  };
+  $('weightEditDelete').onclick=()=>{
+    if(edit!==editedReading||!dialog.open)return;
+    $('weightEditError').textContent='';
+    confirm(true);
+    $('weightEditCancel').focus();
+  };
+  $('weightConfirmDelete').onclick=()=>{
+    if(!$('weightConfirmDelete').hidden)finish('delete');
+  };
+  dialog.showModal();
+  input.focus();
+}
 // Presentation priority reads the existing authorities; it never materializes a session.
 function renderTodayPriority(){
   const stage=document.querySelector('.today-stage');if(!stage)return;
@@ -974,8 +1064,65 @@ bind('routineEditorList','change',e=>{const field=e.target.dataset.routineField,
 bind('routineExerciseSelect','change',e=>{routineCompatExerciseId=e.target.value;});
 bind('addRoutineExercise','click',()=>{if(routineCompatExerciseId){const id=routineCompatExerciseId;routineCompatExerciseId=null;if(id&&!routineDraft.some(entry=>exerciseCatalog.canonicalIdFor(entry.exerciseId)===exerciseCatalog.canonicalIdFor(id))){routineDraft.push({exerciseId:id,workingSets:3,targetReps:'8–10'});renderRoutineEditor();}return;}openRoutineExercisePicker();});
 bind('saveRoutine','click',saveRoutine);bind('resetRoutine','click',resetRoutine);bind('cancelRoutineDialog','click',closeRoutineEditor);bind('closeRoutineDialog','click',closeRoutineEditor);bind('routineDialog','click',e=>{if(e.target===$('routineDialog'))closeRoutineEditor();});
-bind('weightForm','submit',e=>{e.preventDefault();const parsed=unitsApi.parseInput($('bodyweight').value,state);if(!parsed.ok)return;$('bodyweight').setCustomValidity('');state.weights.unshift({weight:parsed.value,date:new Date().toISOString()});$('bodyweight').value='';saveState();renderAll();});
-bind('weightUnitChoice','change',e=>{if(e.target.name!=='weightUnit')return;state.unitPreferences=unitsApi.preference({weightUnit:e.target.value});saveState();renderAll();});
+bind('bodyweight','input',()=>{
+  resetWeightDraft();
+  if(currentWeightView()&&$('bodyweight').value)weightDraft=readingEditor.begin();
+});
+bind('bodyweight','invalid',()=>{
+  $('weightMessage').textContent='Enter a positive weight with up to three decimal places.';
+});
+bind('weightForm','submit',e=>{
+  e.preventDefault();
+  const field=$('bodyweight');
+  if(!field.value||!field.checkValidity())return;
+  if(!currentWeightView()){
+    $('weightMessage').textContent='Weigh-in not saved. '+readingError('stale');
+    return;
+  }
+  weightDraft??=readingEditor.begin();
+  const result=weightDraft.commit('save',field.value);
+  if(result!=='saved'){
+    $('weightMessage').textContent='Weigh-in not saved. '+readingError(result);
+    field.focus({preventScroll:true});
+    return;
+  }
+  weightDraft=null;
+  field.value='';
+  presentMeasurementChange('Weigh-in saved.');
+});
+bind('weightHistoryMore','click',()=>{allReadings=!allReadings;renderWeights();});
+bind('weightEditCancel','click',closeReadingEditor);
+bind('weightEditor','cancel',closeReadingEditor);
+bind('weightUnitChoice','change',e=>{
+  if(e.target.name!=='weightUnit')return;
+  const unit=e.target.value;
+  const dirty=$('bodyweight').value!==''||$('bodyweight').validity.badInput;
+  const activeEdits=hasPendingEdits(active);
+  const result=!currentWeightView()?'stale'
+    :dirty||activeEdits||$('weightEditor').open?'draft':readingEditor.begin().commit('unit',unit);
+  const error=$('weightUnitError');
+  error.textContent='';
+  if(result==='saved'){
+    try{renderAll();}
+    catch(cause){
+      console.warn('Weight unit saved. Display could not refresh.',cause);
+      // Never leave a live pounds control wired to a kilograms writer.
+      if(active){
+        try{renderActive();}
+        catch(error){
+          $('activeExercises').inert=true;
+          $('setSaveFeedback').textContent='Unit saved. Reload before editing this workout.';
+        }
+      }
+      try{renderSettings();renderWeights();}catch(error){console.warn('Reload to update units.',error);}
+      error.textContent='Unit saved. Reload to refresh the display.';
+    }
+    return;
+  }
+  renderSettings();
+  if(result==='draft')error.textContent=dirty?'Save or clear the weigh-in in Progress before changing units.':'Finish the current measurement edit before changing units.';
+  else if(result!=='unchanged')error.textContent='Unit not saved. '+readingError(result);
+});
 function prepareUserExport(){return userExportApi.prepare({state,profile:{id:PROFILE.id,displayName:ACCOUNT.displayName,presentation:window.BigGainsAppearance?.presentation()||PRESENTATION},catalog:exerciseCatalog,appVersion:window.BIG_GAINS_ASSET_MANIFEST?.release,workoutLabel:completionWorkoutLabel,exportedAt:new Date().toISOString()});}
 function openUserExportDialog(message=''){const dialog=$('userDataExportDialog');$('userDataExportStatus').textContent=message;dialog.showModal();requestAnimationFrame(()=>$('userDataExportTitle').focus({preventScroll:true}));}
 function closeUserExportDialog(){$('userDataExportDialog').close();preparedUserExport=null;}
@@ -1024,7 +1171,7 @@ function saveBackgroundState(){try{saveState();}catch(error){console.warn('Backg
 window.addEventListener('pagehide',saveBackgroundState);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')saveBackgroundState();});
 // ./service-worker.js registration is owned by pwa-update.js, including late startup.
 notesApi.initialize({state,saveState});
-progressApi.initialize({getState:()=>state,getAnalyticsOptions:analyticsOptions,exercises:CATALOG_EXERCISES,analytics:analyticsApi,fmtDate,escapeHtml,workoutLabel:completionWorkoutLabel,openHistory,closeHistory,closeRoutineEditor});
+progressApi.initialize({getState:()=>state,getAnalyticsOptions:analyticsOptions,exercises:CATALOG_EXERCISES,analytics:analyticsApi,fmtDate,escapeHtml,formatSet:formatHistoricalSet,performanceSetCaption,workoutLabel:completionWorkoutLabel,openHistory,closeHistory,closeRoutineEditor});
 retrospectiveApi.initialize();
 document.addEventListener('big-gains-boot-authorized',renderAll);
 function offerRecoveryDownload(raw){

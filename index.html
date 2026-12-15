@@ -269,7 +269,16 @@
           </section>
           <section class="two-column">
             <article class="panel" id="historyPanel"><div class="section-heading"><div><span class="label">History</span><h2>Your completed training.</h2></div><button class="ghost compact" type="button" data-open-history-archive>Open History</button></div><div id="history" class="history-list empty">Your completed workouts will appear here.</div></article>
-            <article class="panel"><div class="section-heading"><div><span class="label">Body</span><h2>Weight check-in</h2></div></div><form id="weightForm" class="weight-form"><input id="bodyweight" type="number" min="0" step="0.1" inputmode="decimal" placeholder="222.0" required /><button class="secondary" type="submit">Save</button></form><div id="weightHistory" class="mini-list empty">No weigh-ins yet.</div></article>
+            <article class="panel">
+              <div class="section-heading"><div><span class="label">Body</span><h2>Weight check-in <span id="weightEntryUnit"></span></h2></div></div>
+              <form id="weightForm" class="weight-form">
+                <input id="bodyweight" type="number" min="0.001" step="0.001" inputmode="decimal" placeholder="222.0" aria-describedby="weightMessage" required />
+                <button class="secondary" type="submit">Save</button>
+              </form>
+              <p id="weightMessage" role="status" aria-live="polite" aria-atomic="true"></p>
+              <div id="weightHistory" class="mini-list empty">No weigh-ins yet.</div>
+              <button id="weightHistoryMore" type="button" class="ghost compact" hidden>Show all weigh-ins</button>
+            </article>
           </section>
         </div>
         <section id="historyArchiveDialog" class="history-surface" aria-labelledby="historyArchiveTitle" hidden>
@@ -334,6 +343,7 @@
               <label><input type="radio" name="weightUnit" value="lb"><span>Pounds <small>lb</small></span></label>
               <label><input type="radio" name="weightUnit" value="kg"><span>Kilograms <small>kg</small></span></label>
             </fieldset>
+            <p id="weightUnitError" role="alert"></p>
             <p>Your default for entering and displaying weights. During a workout, each exercise can temporarily use lb or kg. Existing workout history is preserved.</p>
           </section>
 
@@ -424,6 +434,23 @@
         </div>
       </div>
     </section>
+  <dialog id="weightEditor" aria-labelledby="weightEditorTitle" aria-describedby="weightEditorDate">
+    <form class="history-dialog-shell" id="weightEditForm">
+      <h2 id="weightEditorTitle">Edit weigh-in</h2>
+      <p id="weightEditorDate"></p>
+      <label id="weightEditLabel"><span></span>
+        <input id="weightEditValue" inputmode="decimal" type="number" min="0.001" step="0.001" required aria-describedby="weightEditError" />
+      </label>
+      <p id="weightDeletePrompt" hidden>Delete this weigh-in? This cannot be undone.</p>
+      <p id="weightEditError" role="alert"></p>
+      <div class="weight-editor-actions">
+        <button id="weightEditSave" class="secondary" type="submit">Save changes</button>
+        <button id="weightEditDelete" class="ghost danger" type="button">Delete</button>
+        <button id="weightConfirmDelete" class="secondary danger" type="button" hidden>Confirm delete</button>
+        <button id="weightEditCancel" type="button" class="ghost">Cancel</button>
+      </div>
+    </form>
+  </dialog>
     <dialog id="historyReceiptDialog" class="history-receipt-dialog" aria-labelledby="workoutCompletionTitle"></dialog>
 
     <section id="firstRunOnboarding" class="first-run-onboarding" aria-labelledby="firstRunTitle" hidden>
