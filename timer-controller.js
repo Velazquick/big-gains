@@ -352,7 +352,9 @@
         if (remainingSeconds <= 0) return complete(deadline, workoutId);
         return true;
       };
-      if (tick()) ticker = scheduleInterval(tick, 1000);
+      // The first tick can complete during rendering. Completion invalidates
+      // this run even though it returns true for a handled deadline.
+      if (tick() && expectedRunGeneration === runGeneration) ticker = scheduleInterval(tick, 1000);
       return true;
     }
 

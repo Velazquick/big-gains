@@ -177,19 +177,32 @@ test('a stale ticker from timer A cannot clear a newer timer B deadline', async 
       return 9000 + capturedTicks.length;
     };
 
-    state.restTimerEndsAt = Date.now() + 5;
-    workoutTimerController.reconcile();
-    const timerADeadline = state.restTimerEndsAt;
-    const timerATick = capturedTicks[0];
-    await new Promise(resolve => setTimeout(resolve, 15));
+    const nativeNow = Date.now;
+    const startA = nativeNow();
+    let timerADeadline, timerATick, timerBDeadline;
+    try {
+      // A must actually have a ticker before it expires. Hold the clock
+      // only for setup, then keep the real wait and timer B on wall time.
+      Date.now = () => startA;
+      state.restTimerEndsAt = Date.now() + 5;
+      workoutTimerController.reconcile();
+      Date.now = nativeNow;
+      timerADeadline = state.restTimerEndsAt;
+      timerATick = capturedTicks[0];
+      await new Promise(resolve => setTimeout(resolve, 15));
 
-    state.restTimerEndsAt = Date.now() + 90_000;
-    workoutTimerController.reconcile();
-    const timerBDeadline = state.restTimerEndsAt;
-    window.setInterval = nativeSetInterval;
+      state.restTimerEndsAt = Date.now() + 90_000;
+      workoutTimerController.reconcile();
+      timerBDeadline = state.restTimerEndsAt;
+    } finally {
+      Date.now = nativeNow;
+      window.setInterval = nativeSetInterval;
+    }
 
-    timerATick();
+    const staleResult = timerATick();
     return {
+      startA,
+      staleResult,
       timerADeadline,
       timerBDeadline,
       persistedDeadline: state.restTimerEndsAt,
@@ -199,11 +212,61 @@ test('a stale ticker from timer A cannot clear a newer timer B deadline', async 
     };
   });
 
+  expect(snapshot.timerADeadline).toBe(snapshot.startA + 5);
+  expect(snapshot.staleResult).toBe(false);
   expect(snapshot.timerBDeadline).toBeGreaterThan(snapshot.timerADeadline);
   expect(snapshot.persistedDeadline).toBe(snapshot.timerBDeadline);
   expect(snapshot.lifecycle).toBe('running');
   expect(snapshot.skipDisabled).toBe(false);
   expect(snapshot.display).toMatch(/01:(29|30)/);
+});
+
+test('expiry during the first running render cannot arm a stale ticker', async ({ page }) => {
+  await installAlexaActiveWorkout(page);
+  await openApp(page);
+
+  const result = await page.evaluate(() => {
+    const nativeNow = Date.now;
+    const nativeSetInterval = window.setInterval;
+    const card = document.getElementById('timerCard');
+    let clock = nativeNow();
+    const deadline = clock + 5;
+    let intervals = 0;
+    const initial = card.dataset.timerState;
+    try {
+      // Both entry guards see a future deadline. Cross it during the
+      // running render, before the synchronous first tick.
+      Date.now = () => {
+        if (card.dataset.timerState === 'running') clock = deadline;
+        return clock;
+      };
+      window.setInterval = (callback, delay, ...args) => {
+        if (delay === 1000) intervals++;
+        return nativeSetInterval(callback, delay, ...args);
+      };
+      state.restTimerEndsAt = deadline;
+      workoutTimerController.reconcile();
+      const status = workoutTimerController.getStatus();
+      return {
+        initial, intervals, crossed: clock === deadline,
+        announced: status.lastAnnouncedCompletionKey === active.id + ':' + deadline,
+        deadline: state.restTimerEndsAt, ticker: status.tickerActive,
+        lifecycle: status.lifecycle, feedback: status.feedbackPending,
+        skipDisabled: document.getElementById('timerSkip').disabled,
+        display: document.getElementById('timerDisplay').textContent
+      };
+    } finally {
+      Date.now = nativeNow;
+      window.setInterval = nativeSetInterval;
+    }
+  });
+
+  expect(result.initial).not.toBe('running');
+  expect(result).toMatchObject({
+    crossed: true, announced: true, deadline: null, lifecycle: 'ready',
+    feedback: true, skipDisabled: true, display: '00:00', intervals: 0, ticker: false
+  });
+  expect((await readStoredJson(page, STORAGE_KEYS.alexa)).restTimerEndsAt).toBeNull();
 });
 
 test('timer A completion-feedback reset cannot clobber timer B', async ({ page }) => {
