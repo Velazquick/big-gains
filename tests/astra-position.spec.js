@@ -1,11 +1,16 @@
 import { test, expect } from '@playwright/test';
 import { installLocalStorageFixture } from './fixtures/local-storage.js';
-import { openApp, jorgeState } from './helpers/app.js';
+import { clickCentered, openApp, jorgeState } from './helpers/app.js';
 const field=page=>page.locator('input[data-field="weight"][data-ei="1"][data-si="1"]');
 async function setup(page){
   await page.setViewportSize({width:390,height:844});
   await installLocalStorageFixture(page,'activeWorkoutWithTwoExercises');await openApp(page);
-  await page.getByRole('button',{name:'Expand Lat Pulldown',exact:true}).click();await field(page).fill('95');await field(page).blur();
+  // Initial bookmark restoration and font layout can move the second card during a WebKit click.
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  await settled(page);
+  await clickCentered(page.getByRole('button',{name:'Expand Lat Pulldown',exact:true}));
+  await expect(field(page)).toBeEditable();
+  await field(page).fill('95');await field(page).blur();
 }
 async function visibility(page,value){await page.evaluate(value=>{
   Object.defineProperty(document,'visibilityState',{configurable:true,value});document.dispatchEvent(new Event('visibilitychange'));

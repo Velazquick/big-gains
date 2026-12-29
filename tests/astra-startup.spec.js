@@ -5,9 +5,13 @@ for(const profile of ['jorge','alexa'])for(const accent of ['volt','rose','viole
  await page.setViewportSize({width:390,height:844});await installLocalStorageFixture(page,profile==='alexa'?'blankAlexa':'blankJorge');
  let release,requested;const gate=new Promise(r=>release=r),observed=new Promise(r=>requested=r);
  await page.route('**/program-setup.js?*',async route=>{requested();await gate;await route.continue();});
- const navigation=page.goto('/',{waitUntil:'domcontentloaded'});await observed;
  try{
-  await page.waitForFunction(()=>Boolean(window.BigGainsAppearance));
+  // WebKit can request the preload before the document is ready. Wait for the
+  // real script insertion, without depending on a paint during held navigation.
+  await Promise.all([page.goto('/',{waitUntil:'domcontentloaded'}),observed]);
+  await page.waitForFunction(() => Boolean(window.BigGainsAppearance &&
+    document.querySelector('script[data-big-gains-asset][src*="program-setup.js"]')), undefined, { polling: 50 });
+  await expect(page.locator('.app-shell')).toBeHidden();
   await page.evaluate(accent=>BigGainsAppearance.select(accent),accent);
   await expect(page.locator('#bootShell')).toBeVisible();await expect(page.locator('#bootLaunchMessage')).not.toBeEmpty();
   const contrast=await page.evaluate(()=>{
@@ -26,7 +30,7 @@ for(const profile of ['jorge','alexa'])for(const accent of ['volt','rose','viole
    await writeFile(info.outputPath(`startup-${profile}-${accent}.png`),Buffer.from(shot.data,'base64'));
    await session.detach();
   }
- }finally{release();}await navigation;
+ }finally{release();}
  await expect(page.locator('html')).toHaveAttribute('data-runtime-state','interactive');await expect(page.locator('#bootShell')).toBeHidden();await expect(page.locator('#bootLaunchMessage')).toHaveCount(0);
  const message=await page.evaluate(()=>localStorage.getItem('big-gains-launch-message-v1'));
  await page.evaluate(()=>{document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new Event('pageshow'));});
