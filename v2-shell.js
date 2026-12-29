@@ -28,6 +28,7 @@
     } else if (viewName !== 'train' && document.body.classList.contains('workout-mode')) {
       window.bigGainsWorkoutMode?.suspend();
     }
+    if (viewName === 'today') window.sessionSelector?.render();
     if (viewName === 'progress') {
       if (historyView) window.workoutProgress?.openHistory(historyView);
       else window.workoutProgress?.showOverview();
@@ -49,15 +50,11 @@
     }, true));
 
     document.querySelectorAll('[data-more-view]').forEach(button => button.addEventListener('click', () => {
-      showView(button.dataset.moreView, { scroll: !button.dataset.moreSection });
+      showView(button.dataset.moreView, { scroll: !button.dataset.moreSection, instant: true });
       if (button.dataset.moreSection) document.getElementById(button.dataset.moreSection)?.scrollIntoView({ block: 'start' });
     }));
 
     document.getElementById('startWorkout')?.addEventListener('click', () => {
-      setTimeout(() => showView('train'), 0);
-    });
-
-    document.getElementById('loadRoutine')?.addEventListener('click', () => {
       setTimeout(() => showView('train'), 0);
     });
 

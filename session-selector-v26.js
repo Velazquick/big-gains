@@ -199,6 +199,20 @@
     const quickButton = card.querySelector('#quickStartSession');
 
     if (label) label.textContent = session ? displayName(session.type) : selected.label;
+    const count = session ? session.exercises.length : window.workoutRoutineEngine.getRoutine(selectedType)
+      .filter(id => window.BigGainsExerciseCatalog.getById(id)).length;
+    const movements = count + (count === 1 ? ' movement' : ' movements');
+    const kicker = card.querySelector('.session-selector-kicker');
+    kicker.textContent = session ? (session.programOrigin ? 'In progress · Program' : 'In progress') : 'Saved routine';
+    const overview = card.querySelector('#sessionOverview');
+    if (session) {
+      const working = session.exercises.flatMap(exercise => exercise.sets.filter(set => !set.warmup));
+      const done = working.filter(set => set.completed).length;
+      overview.textContent = working.length ? done + ' of ' + working.length + ' working sets' : '';
+    } else {
+      overview.textContent = movements;
+    }
+    quickButton.setAttribute('aria-label', session ? 'Resume workout' : 'Start workout');
 
     if (session) {
       if (planChip) planChip.textContent = `Active · ${session.exercises?.length || 0} movements`;

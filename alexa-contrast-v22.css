@@ -175,7 +175,7 @@ html[data-profile="alexa"] #viewTrain .active-heading{
   border-color:#e2c7d6;
 }
 html[data-profile="alexa"] body.workout-focus #activePanel>.section-heading{
-  background:rgba(255,249,252,.96);
+  background:var(--ui-canvas);
   border-color:#e2c7d6;
 }
 html[data-profile="alexa"] .workout-clock{
@@ -352,10 +352,6 @@ html[data-profile="alexa"] .bottom-nav button.active{
 }
 
 /* Individually identifiable workout cards */
-html[data-profile="alexa"] #activeExercises{
-  counter-reset:alexa-exercise;
-}
-
 html[data-profile="alexa"] #activeExercises .active-exercise:nth-child(6n+1){
   --card-border:#d45f91;
   --card-fill-a:#fff8fb;
@@ -394,7 +390,6 @@ html[data-profile="alexa"] #activeExercises .active-exercise:nth-child(6n){
 }
 
 html[data-profile="alexa"] #activeExercises .active-exercise{
-  counter-increment:alexa-exercise;
   position:relative;
   isolation:isolate;
   box-sizing:border-box;
@@ -418,28 +413,8 @@ html[data-profile="alexa"] #activeExercises .active-exercise::before{
 
 html[data-profile="alexa"] #activeExercises .exercise-head{
   position:relative;
-  padding-left:60px;
 }
 
-html[data-profile="alexa"] #activeExercises .exercise-head::before{
-  content:counter(alexa-exercise);
-  position:absolute;
-  left:18px;
-  top:50%;
-  transform:translateY(-50%);
-  display:grid;
-  place-items:center;
-  width:27px;
-  height:27px;
-  border:2px solid var(--card-border);
-  border-radius:999px;
-  background:rgba(255,255,255,.84);
-  color:var(--card-border);
-  font-size:.76rem;
-  font-weight:900;
-  line-height:1;
-  box-shadow:0 3px 10px rgba(88,43,69,.10);
-}
 
 html[data-profile="alexa"] #activeExercises .active-exercise.is-collapsed::before{
   width:4px;
@@ -465,11 +440,6 @@ html[data-profile="alexa"] #activeExercises .active-exercise:not(.is-collapsed) 
   background:linear-gradient(90deg,color-mix(in srgb,var(--card-border) 18%,transparent),transparent 62%);
 }
 
-html[data-profile="alexa"] #activeExercises .active-exercise:not(.is-collapsed) .exercise-head::before{
-  background:var(--card-border);
-  color:#fff;
-  box-shadow:0 5px 14px color-mix(in srgb,var(--card-border) 32%,transparent);
-}
 
 html[data-profile="alexa"] #activeExercises .active-exercise.is-complete{
   border-color:var(--card-border);
@@ -479,8 +449,6 @@ html[data-profile="alexa"] #activeExercises .active-exercise.is-complete{
 }
 
 @media(max-width:560px){
-  html[data-profile="alexa"] #activeExercises .exercise-head{padding-left:54px}
-  html[data-profile="alexa"] #activeExercises .exercise-head::before{left:14px;width:25px;height:25px}
   html[data-profile="alexa"] #activeExercises .active-exercise::before{width:4px}
   html[data-profile="alexa"] #activeExercises .active-exercise:not(.is-collapsed)::before{width:6px}
 }

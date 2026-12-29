@@ -121,9 +121,85 @@
     else renderReturnBar();
   }
 
+  // The expanded dial reflects the controller's current run, including failed saves.
+  // Never start a second clock or write a deadline from the presentation.
+  function initializeRestDial() {
+    const dialog = document.getElementById('restDial');
+    const card = document.getElementById('timerCard');
+    const display = document.getElementById('timerDisplay');
+    const expand = document.getElementById('restExpand');
+    const skip = document.getElementById('dialSkip');
+    const controller = window.workoutTimerController;
+    const presets = document.getElementById('dialPresets');
+    let workoutId;
+    for (const preset of document.querySelectorAll('#timerPresets [data-timer-preset]')) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = preset.textContent;
+      button.className = 'secondary';
+      button.addEventListener('click', () => {
+        if (currentRun()) controller.selectPreset(Number(preset.dataset.timerPreset));
+        refresh();
+      });
+      presets.append(button);
+    }
+
+    function currentRun() {
+      const status = controller.getStatus();
+      return dialog.open && status.lifecycle === 'running' && status.activeWorkoutId === workoutId
+        && status.deadline > Date.now() && document.body.dataset.view === 'train';
+    }
+    function minimize() {
+      if (!dialog.open) return;
+      dialog.close();
+      if (!expand.getClientRects().length && document.body.dataset.view === 'train') {
+        document.getElementById('reorderWorkout').focus({ preventScroll: true });
+      }
+    }
+    function refresh() {
+      const status = controller.getStatus();
+      expand.hidden = status.lifecycle !== 'running';
+      if (!dialog.open) return;
+      if (!currentRun()) return minimize();
+      document.getElementById('dialTime').textContent = display.textContent;
+      // Minute hand. Restored deadlines have no guaranteed original duration.
+      const sweep = status.remainingSeconds % 60 || 60;
+      dialog.style.setProperty('--sweep', sweep * 6 + 'deg');
+      document.getElementById('dialMessage').textContent = document.getElementById('timerNext').textContent;
+      const error = document.getElementById('timerSaveError');
+      const detail = document.getElementById('dialError');
+      const message = error.hidden ? '' : error.textContent;
+      if (detail.textContent !== message) detail.textContent = message;
+    }
+    expand.addEventListener('click', () => {
+      const status = controller.getStatus();
+      if (status.lifecycle !== 'running' || dialog.open) return;
+      workoutId = status.activeWorkoutId;
+      const row = activePanel.querySelector('.active-exercise.is-active .set-line.is-current');
+      const movement = row?.closest('.active-exercise').querySelector('h3')?.textContent;
+      const next = document.getElementById('dialNext');
+      next.hidden = !movement;
+      next.textContent = movement ? movement + ' · ' + row.querySelector('.set-row-meta strong').textContent : '';
+      dialog.showModal();
+      refresh();
+    });
+    skip.addEventListener('click', () => {
+      if (currentRun()) controller.skip();
+      refresh();
+    });
+    document.getElementById('restMinimize').addEventListener('click', minimize);
+    document.addEventListener('big-gains-boot-concealed', minimize);
+    document.addEventListener('big-gains-boot-recovery', minimize);
+    const observer = new MutationObserver(refresh);
+    observer.observe(card, { attributes: true, attributeFilter: ['data-timer-state'], childList:true, subtree:true });
+    observer.observe(body, { attributes:true, attributeFilter:['data-view'] });
+    refresh();
+  }
+
   function initialize() {
     if (initialized) return false;
     initialized = true;
+    initializeRestDial();
     document.getElementById('exitWorkoutMode')?.addEventListener('click', exit);
     document.getElementById('browseWorkoutLibrary')?.addEventListener('click', browse);
     document.getElementById('returnToWorkout')?.addEventListener('click', returnToWorkout);
