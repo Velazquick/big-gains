@@ -434,6 +434,16 @@
         </div>
       </div>
     </section>
+  <dialog id="routineDecision" aria-labelledby="routineDecisionTitle" aria-describedby="routineDecisionInfo">
+    <div class="panel">
+      <h2 id="routineDecisionTitle"></h2>
+      <p id="routineDecisionInfo"></p>
+      <button type="button" id="appendRoutine" class="primary">Add to current workout</button>
+      <button type="button" id="replaceRoutine" class="secondary">Replace workout…</button>
+      <button type="button" id="keepRoutine" class="secondary" autofocus>Keep current workout</button>
+      <button type="button" id="confirmRoutine" class="danger" hidden>Discard and replace</button>
+    </div>
+  </dialog>
   <dialog id="weightEditor" aria-labelledby="weightEditorTitle" aria-describedby="weightEditorDate">
     <form class="history-dialog-shell" id="weightEditForm">
       <h2 id="weightEditorTitle">Edit weigh-in</h2>

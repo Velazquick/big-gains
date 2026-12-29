@@ -85,6 +85,9 @@ test('resumes implicitly and replaces only through the explicit Library action',
   await page.locator('#dayTabs [data-day="Pull"]').click();
   await expect(page.locator('#routineSelect')).toHaveValue('Pull');
   await page.locator('#loadRoutine').click();
+  await expect(page.locator('#routineDecision')).toBeVisible();
+  await page.locator('#replaceRoutine').click();
+  await page.locator('#confirmRoutine').click();
 
   await expect(page.locator('body')).toHaveAttribute('data-view', 'train');
   await expect(page.locator('#activeWorkoutTitle')).toHaveText('Pull — Back + Biceps');

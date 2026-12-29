@@ -28,3 +28,10 @@ html[data-appearance-version="1"] :is(.set-line.completed,.set-line.completed .s
 html[data-appearance-version="1"] .set-line[data-set-state="current"] .set-done{background:var(--accent-primary)!important;border-color:var(--accent-primary)!important;color:var(--on-accent)!important}
 html[data-appearance-version="1"] body{background:radial-gradient(circle at 84% -8%,rgba(var(--accent-rgb),.075),transparent 28rem),var(--bg)}
 html[data-appearance-version="1"] .program-setup-dialog{--accent:var(--accent-dark-ink)}
+
+#routineDecision { width:min(92vw,28rem); max-height:85dvh; padding:0; border:0; border-radius:18px; color:var(--text); background:var(--panel); }
+#routineDecision::backdrop { background:rgb(0 0 0 / .65); }
+#routineDecision .panel { display:grid; gap:12px; margin:0; padding:20px; overflow-wrap:anywhere; }
+#routineDecisionInfo { white-space:pre-line; line-height:1.6; }
+#routineDecision button { min-height:48px; white-space:normal; }
+#routineDecision [hidden] { display:none!important; }

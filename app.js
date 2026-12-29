@@ -908,7 +908,94 @@ bind('firstRunTrain','click',()=>{updateOnboarding('completed','train');startBla
 bind('firstRunExplore','click',()=>{updateOnboarding('skipped','explore');window.bigGainsViewShell?.showView('today',{workout:false});});
 bind('profileSelect','change',e=>switchProfile(e.target.value));
 bind('routineSelect','change',e=>{const day=e.target.dataset.variantFor;if(day)selectRoutineVariant(day,e.target.value);});
-bind('loadRoutine','click',()=>workoutSessionController.replace(selectedDay,{loadRoutine:true,scroll:true}));
+function reviewRoutineLoad() {
+  const day = selectedDay, session = active;
+  if (!session) return loadRoutine(day);
+  const dialog = $('routineDecision');
+  if (dialog.open) return;
+  const selectedExercises = () => [...new Set(routineFor(day))].map(id => exerciseCatalog.getById(id)).filter(Boolean);
+  const exercises = selectedExercises();
+  const present = item => session.exercises.some(ex => ex.id === item.id);
+  const missing = exercises.filter(item => !present(item));
+  const names = list => list.map(item => item.name).join(', ') || 'None';
+  function fingerprint() {
+    const runtime = bigGainsAccounts.runtime;
+    return JSON.stringify([ACCOUNT.storageKey, PROFILE.id, runtime.storageNamespace, runtime.authUserId,
+      bigGainsAccounts.registry.loadActive().profileId, active, selectedDay, state.restTimerEndsAt,
+      selectedExercises().map(item => [item.id, routinePrescription(day, item.id)])]);
+  }
+  const readStored = () => bigGainsStatePersistence.readRawOwnedState(ACCOUNT.storageKey);
+  let captured, stored;
+  try {
+    captured = fingerprint();
+    stored = readStored();
+  } catch {
+    alert('Could not verify this workout. Check device storage and try again.');
+    return;
+  }
+  const title = displayWorkout(session.type);
+  const selected = routineEngine.getLabel(day);
+  const count = session.exercises.flatMap(ex => ex.sets).filter(set => set.completed).length;
+  const warning = () => 'Discard ' + title + ' and its ' + count + ' logged set' + (count === 1 ? '' : 's')
+    + (state.restTimerEndsAt > Date.now() ? ', stop rest' : '') + ' and start ' + selected + '? Nothing will be added to History.';
+  const cancel = $('keepRoutine');
+  const add = $('appendRoutine');
+  const replace = $('replaceRoutine');
+  const confirm = $('confirmRoutine');
+  const info = $('routineDecisionInfo');
+  $('routineDecisionTitle').textContent = selected + ' · ' + title + ' active';
+  info.textContent = 'To add · ' + names(missing) + '\nAlready in workout · ' + names(exercises.filter(present));
+  add.disabled = !missing.length;
+  add.textContent = missing.length ? 'Add to current workout' : 'Already in workout';
+  replace.disabled = !exercises.length;
+  add.hidden = replace.hidden = false;
+  confirm.hidden = true;
+  function valid() {
+    if (!dialog.open) return false;
+    try {
+      if (session === active && window.BigGainsRuntimeGate.canInteract()
+        && captured === fingerprint() && stored === readStored()) return true;
+    } catch {
+      // An unreadable owner or workout cannot authorize either operation.
+    }
+    dialog.close();
+    alert('The workout could not be verified. Reload and review the current workout before continuing.');
+    return false;
+  }
+  let armConfirmation;
+  dialog.onclose = () => {
+    clearTimeout(armConfirmation);
+    if (dialog.open) return;
+    cancel.onclick = add.onclick = replace.onclick = confirm.onclick = dialog.onclose = null;
+  };
+  function keepCurrent() { dialog.close(); }
+  cancel.onclick = keepCurrent;
+  add.onclick = () => {
+    if (!valid() || !missing.length) return;
+    dialog.close();
+    loadRoutine(day);
+  };
+  replace.onclick = () => {
+    if (!valid()) return;
+    info.textContent = warning();
+    add.hidden = replace.hidden = true;
+    // The dialog shrinks here. A second tap may land on the new destructive action.
+    confirm.disabled = true;
+    confirm.hidden = false;
+    armConfirmation = setTimeout(() => {
+      if (dialog.open && cancel.onclick === keepCurrent) confirm.disabled = false;
+    }, 650);
+    cancel.focus();
+  };
+  confirm.onclick = () => {
+    if (confirm.disabled || confirm.hidden || !valid() || !exercises.length) return;
+    dialog.close();
+    workoutSessionController.replace(day,{loadRoutine:true,scroll:true});
+  };
+  dialog.showModal();
+  cancel.focus();
+}
+bind('loadRoutine','click',reviewRoutineLoad);
 bind('editRoutine','click',openRoutineEditor);
 bind('quickExerciseSelect','change',e=>{quickCompatExerciseId=e.target.value;});
 bind('addSelectedExercise','click',()=>{if(quickCompatExerciseId){const id=quickCompatExerciseId;quickCompatExerciseId=null;workoutSessionController.addExercise(id,{scroll:true});window.bigGainsViewShell?.showView('train');return;}openLibraryExercisePicker();});
