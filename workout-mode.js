@@ -96,9 +96,9 @@
     return true;
   }
 
-  function browse() {
+  function browse(event) {
     if (!session()) return false;
-    return window.openLibraryExercisePicker?.({ fromTrain: true }) || false;
+    return window.openLibraryExercisePicker?.({ trigger: event?.currentTarget }) || false;
   }
 
   function returnToWorkout() {
@@ -201,6 +201,7 @@
     initialized = true;
     initializeRestDial();
     document.getElementById('exitWorkoutMode')?.addEventListener('click', exit);
+    document.getElementById('addMovementShortcut')?.addEventListener('click', browse);
     document.getElementById('browseWorkoutLibrary')?.addEventListener('click', browse);
     document.getElementById('returnToWorkout')?.addEventListener('click', returnToWorkout);
     if (activePanel) new MutationObserver(sync).observe(activePanel, { attributes: true, attributeFilter: ['class'] });

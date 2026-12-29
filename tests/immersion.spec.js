@@ -163,3 +163,20 @@ test('Plan and Train reach the saved routines without changing an active workout
   await expect(page.locator('#workoutPanel')).toBeInViewport();
   expect((await jorgeState(page)).activeWorkout).toEqual(before.activeWorkout);
 });
+
+test('header add shortcut returns focus and preserves the current set and rest on cancel', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await startRest(page);
+  const before = await jorgeState(page);
+  const shortcut = page.getByRole('button', { name: 'Add a movement', exact: true });
+  await expect(shortcut).toBeInViewport();
+  const box = await shortcut.boundingBox();
+  expect(box.width).toBeGreaterThanOrEqual(44);
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  await shortcut.click();
+  await expect(page.locator('#exercisePickerDialog')).toBeVisible();
+  await page.locator('#closeExercisePicker').click();
+  await expect(shortcut).toBeFocused();
+  await expect(page.locator('#timerCard')).toBeVisible();
+  expect(await jorgeState(page)).toEqual(before);
+});

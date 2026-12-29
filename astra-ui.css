@@ -171,7 +171,7 @@ html[data-theme] #activePanel #workoutClock {
   font:700 .8125rem/1.25 var(--mono-face); min-width:0; background:none;
   color:var(--ui-secondary); border:none; padding:0; white-space:nowrap;
 }
-html[data-theme] #activePanel :is(#exitWorkoutMode,#browseWorkoutLibrary) {
+html[data-theme] #activePanel :is(#exitWorkoutMode,#addMovementShortcut) {
   display:grid; place-items:center; min-height:44px; width:44px; padding:0;
   margin:0; background:none; border:none; color:var(--ui-accent-ink);
 }

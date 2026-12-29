@@ -260,7 +260,7 @@ function renderSelectors(){const tabs=$('dayTabs');tabs.innerHTML=LIBRARY_ROUTIN
 function renderEquipment(){const equipment=$('equipmentFilter'),muscle=$('muscleFilter');if(equipment.options.length===1)[...new Set(CATALOG_EXERCISES.map(e=>e.equipment))].sort().forEach(value=>equipment.add(new Option(value,value)));if(muscle.options.length===1)[...new Set(CATALOG_EXERCISES.map(e=>e.muscle))].sort().forEach(value=>muscle.add(new Option(value,value)));}
 function renderLibrary(){renderSelectors();const term=$('exerciseSearch').value,searching=Boolean(exerciseCatalog.normalizeTerm(term)),scoped=!PROFILE.capabilities.allExercises&&selectedDay!=='Other'&&!searching;$('libraryScopeLabel').textContent=scoped?`${displayWorkout(selectedDay)} exercises A–Z`:searching?'All matching exercises':'All exercises A–Z';$('libraryScopeChange').hidden=!scoped;const list=BigGainsExercisePicker.filterExercises({catalog:exerciseCatalog,exercises:searching?CATALOG_EXERCISES:libraryEligibleExercises(),term,muscle:$('muscleFilter').value,equipment:$('equipmentFilter').value});$('exerciseLibrary').innerHTML=list.length?list.map(exercise=>BigGainsExercisePicker.resultMarkup(exercise,{mode:'library',added:Boolean(active?.exercises.some(item=>item.id===exercise.id))})).join(''):'<div class="no-results">No matching exercises.</div>';$('clearLibraryFilters').hidden=!term&&$('muscleFilter').value==='all'&&$('equipmentFilter').value==='all';progressApi.afterLibraryRender();}
 function suggestionIdsForDay(day){return BigGainsExercisePicker.sortExercises(CATALOG_EXERCISES.filter(exercise=>exercise.day===day)).slice(0,10).map(exercise=>exercise.canonicalId);}
-function openLibraryExercisePicker({fromTrain=false}={}){
+function openLibraryExercisePicker({trigger=null}={}){
   const eligible=new Set(CATALOG_EXERCISES.map(exercise=>exercise.canonicalId));
   const owner=active?{namespace:ACCOUNT.storageNamespace,workout:active,workoutId:active.id}:null;
   const sameOwner=()=>owner&&owner.namespace===ACCOUNT.storageNamespace&&owner.workout===active&&owner.workoutId===active?.id;
@@ -270,7 +270,7 @@ function openLibraryExercisePicker({fromTrain=false}={}){
     excludedExerciseIds:active?.exercises.map(exercise=>exercise.id)||[],
     eligibilityPredicate:exercise=>eligible.has(exercise.canonicalId),
     suggestionIds:suggestionIdsForDay(selectedDay),suggestionLabel:`Suggested for ${displayWorkout(selectedDay)}`,
-    returnFocus:()=>$(owner?'browseWorkoutLibrary':'addSelectedExercise'),
+    returnFocus:trigger || (()=>$(owner?'browseWorkoutLibrary':'addSelectedExercise')),
     onCancel:()=>{if(sameOwner())window.bigGainsTrainPosition?.requestRestore();},
     onSelect:canonicalId=>{
       if(owner?!sameOwner():Boolean(active))return;

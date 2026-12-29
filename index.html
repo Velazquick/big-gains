@@ -235,7 +235,7 @@
               </button>
             </h2>
             <div class="workout-clock" id="workoutClock" aria-label="Duration">00:00</div>
-            <button id="browseWorkoutLibrary" class="ghost compact" type="button" aria-label="Add Exercise">
+            <button id="addMovementShortcut" class="ghost compact" type="button" aria-label="Add a movement" aria-haspopup="dialog">
               <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>
             </button>
             <button id="finishWorkout" class="primary" aria-label="Finish workout" type="button" disabled>Finish</button>
@@ -281,6 +281,7 @@
               </div>
             </div>
           </section>
+          <button id="browseWorkoutLibrary" class="secondary wide active-workout-add-exercise" type="button" aria-haspopup="dialog">Add Exercise</button>
         </section>
         <div class="train-empty"><strong>No active workout.</strong><span>Start a blank workout or use a saved routine. No Goal or Program is required.</span></div>
       </section>
