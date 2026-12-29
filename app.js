@@ -260,7 +260,7 @@ function renderSelectors(){const tabs=$('dayTabs');tabs.innerHTML=LIBRARY_ROUTIN
 function renderEquipment(){const equipment=$('equipmentFilter'),muscle=$('muscleFilter');if(equipment.options.length===1)[...new Set(CATALOG_EXERCISES.map(e=>e.equipment))].sort().forEach(value=>equipment.add(new Option(value,value)));if(muscle.options.length===1)[...new Set(CATALOG_EXERCISES.map(e=>e.muscle))].sort().forEach(value=>muscle.add(new Option(value,value)));}
 function renderLibrary(){renderSelectors();const term=$('exerciseSearch').value,searching=Boolean(exerciseCatalog.normalizeTerm(term)),scoped=!PROFILE.capabilities.allExercises&&selectedDay!=='Other'&&!searching;$('libraryScopeLabel').textContent=scoped?`${displayWorkout(selectedDay)} exercises A–Z`:searching?'All matching exercises':'All exercises A–Z';$('libraryScopeChange').hidden=!scoped;const list=BigGainsExercisePicker.filterExercises({catalog:exerciseCatalog,exercises:searching?CATALOG_EXERCISES:libraryEligibleExercises(),term,muscle:$('muscleFilter').value,equipment:$('equipmentFilter').value});$('exerciseLibrary').innerHTML=list.length?list.map(exercise=>BigGainsExercisePicker.resultMarkup(exercise,{mode:'library',added:Boolean(active?.exercises.some(item=>item.id===exercise.id))})).join(''):'<div class="no-results">No matching exercises.</div>';$('clearLibraryFilters').hidden=!term&&$('muscleFilter').value==='all'&&$('equipmentFilter').value==='all';progressApi.afterLibraryRender();}
 function suggestionIdsForDay(day){return BigGainsExercisePicker.sortExercises(CATALOG_EXERCISES.filter(exercise=>exercise.day===day)).slice(0,10).map(exercise=>exercise.canonicalId);}
-function openLibraryExercisePicker({fromTrain=false}={}){
+function openLibraryExercisePicker({trigger=null}={}){
   const eligible=new Set(CATALOG_EXERCISES.map(exercise=>exercise.canonicalId));
   const owner=active?{namespace:ACCOUNT.storageNamespace,workout:active,workoutId:active.id}:null;
   const sameOwner=()=>owner&&owner.namespace===ACCOUNT.storageNamespace&&owner.workout===active&&owner.workoutId===active?.id;
@@ -270,7 +270,7 @@ function openLibraryExercisePicker({fromTrain=false}={}){
     excludedExerciseIds:active?.exercises.map(exercise=>exercise.id)||[],
     eligibilityPredicate:exercise=>eligible.has(exercise.canonicalId),
     suggestionIds:suggestionIdsForDay(selectedDay),suggestionLabel:`Suggested for ${displayWorkout(selectedDay)}`,
-    returnFocus:()=>$(owner?'browseWorkoutLibrary':'addSelectedExercise'),
+    returnFocus:trigger || (()=>$(owner?'browseWorkoutLibrary':'addSelectedExercise')),
     onCancel:()=>{if(sameOwner())window.bigGainsTrainPosition?.requestRestore();},
     onSelect:canonicalId=>{
       if(owner?!sameOwner():Boolean(active))return;
@@ -885,9 +885,10 @@ function renderTodayPriority(){
   const selection=window.sessionSelector?.selection();
   const priority=active?'resume':next?'program':selection?.isSelected&&selection.count?'routine':'freeform';
   stage.dataset.priority=priority;
-  const head=document.querySelector('#viewToday .v2-page-head');
-  head.querySelector('h2').textContent=active?'Your workout is waiting.':next?'Your next session.':'Ready when you are.';
-  head.querySelector('p').textContent=active?'Pick up where you left off.':next?next.sessionName:'Choose your structure. Make it your session.';
+  $('sessionAlternatives').hidden = Boolean(active) || priority === 'freeform';
+  const today = new Date();
+  $('todayDate').dateTime = localDateKey(today);
+  $('todayDate').textContent = today.toLocaleDateString('en-US', { weekday:'short', month:'short', day:'numeric' });
   $('todayBlankCard').hidden=priority!=='freeform';
   const primary=priority==='program'?$('todayPlanCard'):priority==='freeform'?$('todayBlankCard'):$('sessionTypeSelector');
   stage.querySelectorAll('.is-priority').forEach(card=>card.classList.remove('is-priority'));
@@ -904,13 +905,27 @@ bind('dayTabs','click',e=>{const b=e.target.closest('[data-day]');if(!b)return;s
 bind('startWorkout','click',()=>{const today=todaysWorkout();if(active)workoutSessionController.resume(true);else if(today!=='Rest')workoutSessionController.start(today,{loadRoutine:true,scroll:true});});
 bind('trainBlankStart','click',startBlankWorkout);
 bind('todayBlankStart','click',startBlankWorkout);
+bind('todayFreeStart','click',startBlankWorkout);
+bind('todayLineup','click',()=>window.bigGainsViewShell.showView('train'));
+bind('todayHistory','click',()=>window.bigGainsViewShell.showView('history'));
+bind('recentSessions','click',event=>{
+  const row=event.target.closest('[data-recent-session]');
+  if(row) openHistory(row.dataset.recentSession);
+});
 bind('firstRunTrain','click',()=>{updateOnboarding('completed','train');startBlankWorkout();});
 bind('firstRunExplore','click',()=>{updateOnboarding('skipped','explore');window.bigGainsViewShell?.showView('today',{workout:false});});
 bind('profileSelect','change',e=>switchProfile(e.target.value));
 bind('routineSelect','change',e=>{const day=e.target.dataset.variantFor;if(day)selectRoutineVariant(day,e.target.value);});
 function reviewRoutineLoad() {
   const day = selectedDay, session = active;
-  if (!session) return loadRoutine(day);
+  const error = $('libraryLoadError');
+  error.hidden = true;
+  function returnToTrain(result) {
+    if (result) return window.bigGainsViewShell.showView('train', { scroll: false });
+    error.hidden = false;
+    error.textContent = 'Could not load the routine. Check device storage and try again.';
+  }
+  if (!session) return returnToTrain(loadRoutine(day));
   const dialog = $('routineDecision');
   if (dialog.open) return;
   const selectedExercises = () => [...new Set(routineFor(day))].map(id => exerciseCatalog.getById(id)).filter(Boolean);
@@ -973,7 +988,7 @@ function reviewRoutineLoad() {
   add.onclick = () => {
     if (!valid() || !missing.length) return;
     dialog.close();
-    loadRoutine(day);
+    returnToTrain(loadRoutine(day));
   };
   replace.onclick = () => {
     if (!valid()) return;
@@ -990,7 +1005,7 @@ function reviewRoutineLoad() {
   confirm.onclick = () => {
     if (confirm.disabled || confirm.hidden || !valid() || !exercises.length) return;
     dialog.close();
-    workoutSessionController.replace(day,{loadRoutine:true,scroll:true});
+    returnToTrain(workoutSessionController.replace(day,{loadRoutine:true,scroll:true}));
   };
   dialog.showModal();
   cancel.focus();

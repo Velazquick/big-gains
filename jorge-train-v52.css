@@ -138,23 +138,6 @@ html[data-train-presentation="focused"][data-theme="performance-dark"] body.work
   padding-left:max(10px,env(safe-area-inset-left));
 }
 html[data-train-presentation="focused"][data-theme="performance-dark"] body.workout-mode #viewTrain{padding-top:0}
-html[data-train-presentation="focused"][data-theme="performance-dark"] body.workout-mode #activePanel>.active-heading{
-  top:env(safe-area-inset-top);
-  display:grid;
-  grid-template-columns:minmax(0,1fr) auto;
-  align-items:center;
-  gap:12px;
-  margin:0 -2px;
-  padding:10px 2px 12px;
-  border-bottom:1px solid var(--train-border);
-  background:rgba(5,6,7,.94);
-}
-html[data-train-presentation="focused"][data-theme="performance-dark"] .active-heading h2{
-  margin:2px 0 0;
-  color:#fff;
-  font-size:clamp(1.9rem,9vw,2.7rem);
-  line-height:.95;
-}
 .active-workout-meta{margin:6px 0 0;color:var(--train-muted,var(--muted));font-size:.72rem;font-weight:720}
 html[data-train-presentation="focused"][data-theme="performance-dark"] .active-heading-actions{gap:7px}
 html[data-train-presentation="focused"][data-theme="performance-dark"] .workout-clock{
@@ -381,8 +364,6 @@ html[data-train-presentation="focused"][data-theme="performance-dark"] #finishWo
   .train-preview-header{gap:10px;padding-top:18px}
   .train-preview-count{font-size:3rem}
   .train-preview-row{grid-template-columns:30px minmax(0,1fr) 18px;min-height:64px;gap:8px}
-  html[data-train-presentation="focused"][data-theme="performance-dark"] body.workout-mode #activePanel>.active-heading{gap:8px}
-  html[data-train-presentation="focused"][data-theme="performance-dark"] .active-heading h2{font-size:1.82rem}
   html[data-train-presentation="focused"][data-theme="performance-dark"] .active-workout-meta{font-size:.66rem}
   html[data-train-presentation="focused"][data-theme="performance-dark"] .workout-clock{min-width:60px;font-size:.82rem}
   html[data-train-presentation="focused"][data-theme="performance-dark"] #cancelWorkout{padding-inline:8px}

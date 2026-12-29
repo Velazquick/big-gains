@@ -37,6 +37,7 @@ for (const choice of [
     const before = await jorgeState(page);
     await page.locator('#loadRoutine').click();
     await expect(page.locator('#routineDecision')).toBeVisible();
+    await expect(page.locator('#viewLibrary')).toBeVisible();
     expect(await jorgeState(page)).toEqual(before);
     if (['failure', 'refuse replacement'].includes(choice))
       await page.evaluate(() => {
@@ -74,6 +75,10 @@ for (const choice of [
       if (choice === 'escape') await page.keyboard.press('Escape');
       else await page.locator(choice === 'cancel' ? '#keepRoutine' : '#confirmRoutine').click();
     }
+    const accepted = ['append', 'duplicate', 'replace'].includes(choice);
+    await expect(page.locator(accepted ? '#viewTrain' : '#viewLibrary')).toBeVisible();
+    if (['failure', 'refuse replacement'].includes(choice))
+      await expect(page.locator('#libraryLoadError')).toContainText('Could not load');
     const after = await jorgeState(page);
     expect(after.workouts).toEqual(before.workouts);
     if (choice === 'replace') {

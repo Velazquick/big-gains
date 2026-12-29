@@ -6,10 +6,6 @@
 
   function renderProfileShell() {
     const isAlexa = PROFILE.id === 'alexa';
-    document.querySelector('.eyebrow').textContent = 'BIG GAINS';
-    document.querySelector('#viewLibrary .v2-page-head .label').textContent = 'Library';
-    document.querySelector('#viewLibrary .v2-page-head h2').textContent = 'Find your next movement.';
-    document.querySelector('#viewLibrary .v2-page-head p').textContent = 'Search exercises or open your saved routines.';
     window.renderTodayPriority?.();
     if (!isAlexa) return;
     const tabs = document.getElementById('dayTabs');

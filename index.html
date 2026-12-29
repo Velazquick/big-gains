@@ -49,7 +49,7 @@
   </section>
   <div class="app-shell">
     <header class="topbar" id="top">
-      <div><p class="eyebrow">BIG GAINS</p><h1 id="greeting">Welcome to Big Gains.</h1></div>
+      <div><p class="eyebrow"><svg aria-hidden="true" width="36" height="25" viewBox="70 138 372 236" fill="currentColor"><path d="M116 204h54v104h-54zm226 0h54v104h-54zM83 225h28v62H83zm318 0h28v62h-28zM170 236h172v40H170z"/><circle cx="256" cy="256" r="88" fill="none" stroke="currentColor" stroke-width="24"/></svg>BIG GAINS</p><h1 id="greeting">Welcome to Big Gains.</h1></div>
       <div class="topbar-actions"><label class="profile-switcher"><span>Profile</span><select id="profileSelect" aria-label="Choose profile"></select></label><button id="installButton" class="ghost hidden" type="button">Install</button></div>
     </header>
 
@@ -66,7 +66,7 @@
         <p id="staleWorkoutGuard" role="status" hidden>Resolve the local ownership or recovery issue before finishing or discarding this workout. Pending cloud backup alone does not block Finish.</p>
       </section>
       <section class="view is-active" id="viewToday">
-        <div class="v2-page-head"><div><span class="label">Today</span><h2>Ready when you are.</h2><p>Strength first. Everything else gets layered on top.</p></div></div>
+        <div class="v2-page-head"><h2>Today <span aria-hidden="true">/</span> <time id="todayDate"></time></h2></div>
 
         <div class="today-stage">
           <section class="panel" id="todayBlankCard" hidden><span class="label">Your session</span><h2>Start with a blank workout.</h2><p>Add the exercises you want, as you go.</p><button id="todayBlankStart" class="primary" type="button">Start blank workout</button></section>
@@ -74,10 +74,14 @@
             <div class="session-selector-bar">
               <button class="session-selector-toggle" id="sessionSelectorToggle" type="button" aria-expanded="false" aria-controls="sessionSelectorBody">
                 <span class="session-selector-kicker">Session</span>
-                <span class="session-selector-current"><strong id="selectedSessionLabel">Push</strong><small id="sessionPlanChip"></small></span>
-                <span class="session-selector-chevron" aria-hidden="true">⌄</span>
+                <span class="session-selector-current"><strong id="selectedSessionLabel">Push</strong><small id="sessionPlanChip"></small><span id="sessionOverview"></span></span>
+                <span class="session-selector-chevron" aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
               </button>
               <button class="primary session-start-button" id="quickStartSession" type="button">Start</button>
+            </div>
+            <div class="session-alternatives" id="sessionAlternatives">
+              <button id="todayFreeStart" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>Blank workout</button>
+              <button id="todayLineup" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/></svg>View lineup</button>
             </div>
             <div class="session-selector-body" id="sessionSelectorBody" hidden>
               <div class="session-type-grid" id="sessionTypeGrid"></div>
@@ -103,12 +107,18 @@
               <span class="today-goals-arrow" aria-hidden="true">→</span>
             </button>
           </section>
+          <div id="todayMovementMetric" class="today-movement-slot"></div>
+          <section id="recentTraining" aria-labelledby="recentTrainingTitle" hidden>
+            <header><h2 id="recentTrainingTitle">Recent training</h2>
+              <button type="button" id="todayHistory">History <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5 7 7-7 7"/></svg></button>
+            </header>
+            <div id="recentSessions"></div>
+          </section>
           <section class="panel today-plan-card" id="todayPlanCard" aria-labelledby="todayPlanHeadline" hidden>
             <div class="today-plan-copy"><span class="label">Plan · current route</span><h2 id="todayPlanHeadline">Your training route</h2><p id="todayPlanDetail"></p><div id="todayPlanMeta" class="today-plan-meta"></div></div>
             <div id="todayPlanActions" class="today-plan-actions"></div>
           </section>
 
-        <div id="todayMovementMetric" class="today-movement-slot"></div>
           <div id="trainingPetHome">
           <section class="training-pet-card" id="trainingPetCard" aria-labelledby="trainingPetState">
             <button class="training-pet" id="trainingPet" type="button" aria-describedby="trainingPetMessage">
@@ -179,9 +189,13 @@
 
       <section class="view" id="viewPlan">
         <div class="v2-page-head plan-page-head">
-          <div><span class="label">Plan</span><h2>What you’re working toward—and how.</h2><p>Goals are the destination. Your Program is the training route.</p></div>
+          <h2>Plan</h2>
           <button id="planBackToday" class="ghost compact" type="button">Back to Today</button>
         </div>
+        <button type="button" id="planRoutines" data-more-view="library" data-more-section="workoutPanel">
+          <span>Saved routines</span>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
         <div id="planOverview" class="plan-overview" aria-live="polite"></div>
         <section id="programPortabilityStatus" class="panel program-portability-status" aria-live="polite" hidden></section>
         <section id="planProgramDetail" class="plan-program-detail" aria-labelledby="planProgramTitle" hidden>
@@ -195,7 +209,7 @@
       </section>
 
       <section class="view" id="viewTrain">
-        <div class="v2-page-head"><div><span class="label">Train</span><h2>The work.</h2><p>One movement open. One set in front of you.</p></div></div>
+        <div class="v2-page-head"><h2>Train</h2><button type="button" class="ghost compact" data-more-view="library">Library</button></div>
         <section class="train-preview" id="trainPreview" aria-labelledby="trainPreviewTitle">
           <div class="train-plan-picker" id="trainPlanPicker" role="group" aria-label="Choose workout"></div>
           <header class="train-preview-header">
@@ -211,19 +225,32 @@
         </section>
         <section class="panel active-panel hidden" id="activePanel">
           <div class="section-heading active-heading">
-            <div><span class="label">Active workout</span><h2 id="activeWorkoutTitle">Push</h2><p class="active-workout-meta" id="activeWorkoutMeta">Workout in progress</p></div>
-            <div class="active-heading-actions"><div class="workout-duration"><span>Duration</span><div class="workout-clock" id="workoutClock">00:00</div></div><button id="cancelWorkout" class="ghost compact hidden" type="button">Cancel</button></div>
+            <button id="exitWorkoutMode" class="ghost compact" type="button" aria-label="Exit Workout Mode">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
+            </button>
+            <h2 class="active-workout-name">
+              <button id="reorderWorkout" type="button" aria-label="Reorder exercises" aria-describedby="activeWorkoutTitle" aria-haspopup="dialog">
+                <span id="activeWorkoutTitle">Push</span>
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+            </h2>
+            <div class="workout-clock" id="workoutClock" aria-label="Duration">00:00</div>
+            <button id="addMovementShortcut" class="ghost compact" type="button" aria-label="Add a movement" aria-haspopup="dialog">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>
+            </button>
+            <button id="finishWorkout" class="primary" aria-label="Finish workout" type="button" disabled>Finish</button>
+            <section class="workout-session-summary" id="workoutSummary" aria-label="Workout progress">
+              <div><strong data-workout-exercises>0/0</strong><span>Exercises</span></div>
+              <div><strong data-workout-sets>0/0</strong><span>Working sets</span></div>
+              <div class="workout-progress-read"><strong data-workout-percent>0%</strong><span>Complete</span></div>
+              <progress data-workout-progress value="0" max="1" aria-label="Working sets completed"></progress>
+            </section>
             <p id="setSaveFeedback" role="alert" aria-atomic="true"></p>
             <button id="findUnsavedEdit" class="ghost compact" type="button" hidden>Review unsaved edits</button>
           </div>
-          <section class="workout-session-summary" id="workoutSummary" aria-label="Workout progress">
-            <div><strong data-workout-exercises>0/0</strong><span>Exercises</span></div>
-            <div><strong data-workout-sets>0/0</strong><span>Working sets</span></div>
-            <div class="workout-progress-read"><strong data-workout-percent>0%</strong><span>Complete</span></div>
-            <progress data-workout-progress value="0" max="1" aria-label="Working sets completed"></progress>
-          </section>
-          <div class="workout-mode-toolbar" id="workoutModeToolbar">
-            <button id="exitWorkoutMode" class="ghost compact" type="button">Exit Workout Mode</button>
+          <div id="workoutModeToolbar" class="workout-mode-toolbar">
+            <p class="active-workout-meta" id="activeWorkoutMeta">Workout in progress</p>
+            <button id="cancelWorkout" class="ghost compact hidden" type="button">Cancel</button>
           </div>
           <section id="firstWorkoutGuidance" class="first-workout-guidance" aria-label="First workout steps" hidden>
             <strong>Your first workout, in four steps</strong>
@@ -231,7 +258,7 @@
             <small>No Goal or Program is required. The rest timer is optional.</small>
           </section>
           <div id="workoutPetSlot" class="workout-pet-slot" aria-label="Workout companion"></div>
-          <div class="train-exercise-toolbar" role="group" aria-label="Workout exercise actions"><span class="train-exercise-toolbar-label">Exercises</span><button id="reorderWorkout" class="ghost train-reorder-action" type="button" aria-label="Reorder exercises"><span aria-hidden="true">⠿</span> Reorder</button></div>
+          <div class="train-exercise-toolbar" role="group" aria-label="Workout exercise actions"><span class="train-exercise-toolbar-label">Exercises</span><button type="button" class="ghost compact" data-more-view="library" data-more-section="workoutPanel">Saved routines</button></div>
           <div id="activeExercises" class="active-exercises"></div>
           <section class="panel timer-card hidden" id="timerCard" data-timer-state="unavailable" aria-live="polite">
             <div><span class="label">Rest timer</span><button id="timerAdjust" class="timer-duration" type="button" aria-expanded="false" aria-controls="timerPresets" aria-label="Adjust rest timer duration"><strong id="timerDisplay">2:30</strong><span>Adjust</span></button>
@@ -248,21 +275,27 @@
               <div id="timerFeedbackStatus" class="timer-feedback-status" role="status" aria-live="polite"></div>
               <div id="timerPresets" class="timer-presets hidden" aria-label="Rest timer presets"><button type="button" data-timer-preset="30">0:30</button><button type="button" data-timer-preset="60">1:00</button><button type="button" data-timer-preset="90">1:30</button><button type="button" data-timer-preset="120">2:00</button><button type="button" data-timer-preset="180">3:00</button></div>
               <div class="timer-actions">
+                <button id="restExpand" class="ghost compact" type="button" aria-haspopup="dialog" aria-controls="restDial" hidden>Expand</button>
                 <button id="timerSkip" class="secondary compact" type="button" disabled>Skip</button>
                 <button id="timerRetry" class="secondary compact hidden" type="button" aria-describedby="timerSaveError">Retry save</button>
               </div>
             </div>
           </section>
-          <button id="browseWorkoutLibrary" class="secondary wide active-workout-add-exercise" type="button">Add Exercise</button>
-          <button id="finishWorkout" class="primary wide" type="button" disabled>Finish workout</button>
+          <button id="browseWorkoutLibrary" class="secondary wide active-workout-add-exercise" type="button" aria-haspopup="dialog">Add Exercise</button>
         </section>
         <div class="train-empty"><strong>No active workout.</strong><span>Start a blank workout or use a saved routine. No Goal or Program is required.</span></div>
       </section>
 
       <section class="view" id="viewProgress">
         <div id="progressOverviewSurface">
-          <div class="v2-page-head"><div><span class="label">Progress</span><h2>The evidence.</h2><p>Strength, consistency, bodyweight, and the sessions behind them.</p></div><button class="secondary" type="button" data-open-history-archive>Open History</button></div>
-          <section class="panel progress-panel" id="progressPanel">
+          <div class="v2-page-head"><h2>Progress</h2><button type="button" class="ghost compact" id="progressCalendar"><svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M8 13h.01"/><path d="M12 13h.01"/><path d="M16 13h.01"/><path d="M8 17h.01"/><path d="M12 17h.01"/><path d="M16 17h.01"/></svg>Calendar</button></div>
+          <nav class="progress-jumps" aria-label="Progress sections">
+            <button type="button" data-progress-section="progressPanel">Overview</button>
+            <button type="button" data-open-history-archive>Open History</button>
+            <button type="button" data-progress-section="bodyMapSection">Body map</button>
+            <button type="button" data-progress-section="trainingWorkloadTitle">Workload</button>
+          </nav>
+          <section class="panel progress-panel" id="progressPanel" tabindex="-1">
             <div class="section-heading"><div><span class="label">Momentum</span><h2>Exercise progress</h2></div></div>
             <div class="progress-picker"><label class="search-box"><span>Logged movement</span><select id="progressExerciseSelect" aria-label="Choose exercise progress"></select></label><button id="openSelectedProgress" class="primary" type="button">View progress</button></div>
             <div id="progressPreview" class="progress-preview empty">Finish a workout and your movement trends will begin here.</div>
@@ -308,7 +341,7 @@
       </section>
 
       <section class="view" id="viewLibrary">
-        <div class="v2-page-head"><div><span class="label">Library</span><h2>Exercise library</h2><p>Find a movement, check its equipment, and add it.</p></div></div>
+        <div class="v2-page-head"><h2>Exercise library</h2></div>
         <nav id="librarySections" class="library-sections" aria-label="Library sections"><button type="button" data-library-jump="libraryInventory">Exercises</button><button type="button" data-library-jump="workoutPanel">Saved routines</button></nav>
         <section class="panel library-inventory" id="libraryInventory" aria-label="Exercise inventory"><div class="library-toolbar library-exercise-filters"><label class="search-box"><span>Find an exercise</span><input id="exerciseSearch" type="search" placeholder="Search chest press, cable row, squat…" autocomplete="off" /></label><label><span>Muscle</span><select id="muscleFilter" aria-label="Filter by muscle"><option value="all">All muscles</option></select></label><label><span>Equipment</span><select id="equipmentFilter" aria-label="Filter by equipment"><option value="all">All equipment</option></select></label></div><div class="library-az-label"><strong id="libraryScopeLabel">All exercises A–Z</strong><button id="libraryScopeChange" class="ghost compact" type="button" hidden>Change routine</button><button id="clearLibraryFilters" class="ghost compact" type="button" hidden>Clear filters</button></div><div id="exerciseLibrary" class="exercise-library"></div></section>
         <section class="panel garden-panel" id="gardenPanel" data-profile-only="alexa" hidden></section>
@@ -317,6 +350,7 @@
           <div class="section-heading"><div><span class="label">Saved routines</span><h2>Choose your workout</h2></div></div>
           <div class="day-tabs" id="dayTabs" role="tablist"><button data-day="Push" type="button">Push</button><button data-day="Pull" type="button">Pull</button><button data-day="Legs" type="button">Legs</button><button data-day="Core" type="button">Core</button><button data-day="FullBody" type="button">Full Body</button><button data-day="Cardio" type="button">Conditioning</button><button data-day="Other" type="button">Other</button></div>
           <div class="library-toolbar"><label class="search-box"><span>Routine</span><select id="routineSelect" aria-label="Choose workout routine"></select></label><div class="routine-actions"><button id="editRoutine" class="secondary" type="button">Edit routine</button><button id="loadRoutine" class="primary" type="button">Load routine</button></div></div>
+          <p role="alert" id="libraryLoadError" hidden></p>
           <div class="library-toolbar"><select id="quickExerciseSelect" class="exercise-picker-compat" aria-hidden="true" tabindex="-1"></select><button id="addSelectedExercise" class="secondary wide" type="button">Choose an exercise</button></div>
 
         </section>
@@ -394,7 +428,7 @@
         </div>
       </section>
       <section class="view" id="viewMore">
-        <div class="v2-page-head"><div><span class="label">More</span><h2>Your training toolkit.</h2><p>Exercises, preferences, and your private files.</p></div></div>
+        <div class="v2-page-head"><h2>More</h2></div>
         <div class="more-inventory">
           <button id="moreLibrary" data-more-view="library" type="button"><span><strong>Library</strong><small>Exercises and saved routines</small></span><span aria-hidden="true">→</span></button>
           <button id="openSettings" data-more-view="settings" type="button"><span><strong>Settings</strong><small>Profile, Appearance, units, and training</small></span><span aria-hidden="true">→</span></button>
@@ -434,6 +468,24 @@
         </div>
       </div>
     </section>
+  <dialog id="restDial" aria-labelledby="dialTitle">
+    <header>
+      <h2 id="dialTitle">Rest timer</h2>
+      <button type="button" class="ghost compact" id="restMinimize" autofocus>Minimize</button>
+    </header>
+    <div class="dial-face" role="timer" aria-label="Remaining rest">
+      <span>Rest</span>
+      <strong id="dialTime"></strong>
+    </div>
+    <p id="dialMessage"></p>
+    <div class="dial-upcoming"><span>Up next</span><strong id="dialNext"></strong></div>
+    <p id="dialError" role="alert"></p>
+    <div class="dial-controls">
+      <span id="dialSetTime">Set remaining time</span>
+      <div id="dialPresets" role="group" aria-labelledby="dialSetTime"></div>
+      <button type="button" class="secondary" id="dialSkip">Skip rest</button>
+    </div>
+  </dialog>
   <dialog id="routineDecision" aria-labelledby="routineDecisionTitle" aria-describedby="routineDecisionInfo">
     <div class="panel">
       <h2 id="routineDecisionTitle"></h2>
@@ -487,11 +539,11 @@
     </aside>
 
     <nav class="bottom-nav" aria-label="Primary navigation">
-      <button class="active" data-view="today" type="button" aria-current="page">Today</button>
-      <button data-view="plan" type="button">Plan</button>
-      <button data-view="train" type="button">Train</button>
-      <button data-view="progress" type="button">Progress</button>
-      <button data-view="more" type="button">More</button>
+      <button class="active" data-view="today" type="button" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Today</button>
+      <button data-view="plan" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/></svg>Plan</button>
+      <button data-view="train" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.596 12.768a2 2 0 1 0 2.829-2.829l-1.768-1.767a2 2 0 0 0 2.828-2.829l-2.828-2.828a2 2 0 0 0-2.829 2.828l-1.767-1.768a2 2 0 1 0-2.829 2.829z"/><path d="m2.5 21.5 1.4-1.4"/><path d="m20.1 3.9 1.4-1.4"/><path d="M5.343 21.485a2 2 0 1 0 2.829-2.828l1.767 1.768a2 2 0 1 0 2.829-2.829l-6.364-6.364a2 2 0 1 0-2.829 2.829l1.768 1.767a2 2 0 0 0-2.828 2.829z"/><path d="m9.6 14.4 4.8-4.8"/></svg>Train</button>
+      <button data-view="progress" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21v-5m7 5V10m7 11V3"/></svg>Progress</button>
+      <button data-view="more" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>More</button>
     </nav>
   </div>
 

@@ -110,7 +110,13 @@
       coldChecked = true;
       cancel(); // Consume before any scroll/render callback. Never focus an input.
       if (request.align || rect.top < top || rect.bottom > bottom) {
-        const delta = request.align || rect.height > bottom - top || rect.top < top ? rect.top - top : rect.bottom - bottom;
+        // Keep the movement and its units in sight when the anchored set fits with them.
+        // For tall cards or an open keyboard the actual row still takes priority.
+        const cardTop = card.getBoundingClientRect?.().top;
+        const fits = request.align && row === target && Number.isFinite(cardTop)
+          && rect.bottom - cardTop <= bottom - top;
+        const delta = fits ? cardTop - top
+          : request.align || rect.height > bottom - top || rect.top < top ? rect.top - top : rect.bottom - bottom;
         host.scrollBy({ top: delta, behavior: 'instant' });
       }
       capture(anchor.exerciseId, anchor.setId);

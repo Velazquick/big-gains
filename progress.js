@@ -149,7 +149,7 @@ window.workoutProgress = (() => {
     const data = sessions.slice(0, 10).reverse();
     const width = 620;
     const height = 230;
-    const padX = 46;
+    const padX = 84;
     const padY = 34;
     const values = data.map(session => session.estimated1RM);
     const rawMin = Math.min(...values);
@@ -211,6 +211,19 @@ window.workoutProgress = (() => {
     return `<svg class="movement-spark" viewBox="0 0 96 40" role="img" aria-label="Last ${data.length} completed sessions, oldest to newest; dots show workload, crosses mark unavailable values"><path d="M2 38H94" stroke="currentColor" opacity=".3"/>${marks}</svg>`;
   }
 
+  function renderRecentTraining() {
+    const recent = completedWorkouts().slice(0, 2);
+    document.getElementById('recentTraining').hidden = !recent.length;
+    document.getElementById('recentSessions').innerHTML = recent.map(workout => {
+      const first = list(workout.exercises).find(ex => list(ex?.sets).some(set => set?.completed && !set.warmup));
+      const date = context.fmtDate(workout.completedAt || workout.startedAt);
+      return `<button type="button" data-recent-session="${context.escapeHtml(workout.id)}">
+        <span><strong>${context.escapeHtml(context.workoutLabel(workout.type))}</strong>
+        ${first ? `<small>${context.escapeHtml(first.name || "Movement")}</small>` : ''}</span>
+        <span>${context.escapeHtml(date)}</span><span aria-hidden="true">›</span></button>`;
+    }).join('');
+  }
+
   function renderTodayMovement() {
     const target = document.getElementById('todayMovementMetric');
     if (!target) return;
@@ -251,7 +264,7 @@ window.workoutProgress = (() => {
     }
     const width = 620;
     const height = 230;
-    const padX = 46;
+    const padX = 84;
     const padY = 34;
     const values = known.map(session => session.workload);
     const rawMin = Math.min(...values);
@@ -319,7 +332,7 @@ window.workoutProgress = (() => {
       return [`<div class="training-workload-row" data-workload-family="${family}"><div><strong>${meta.label}</strong><small>${gapCopy}</small></div><div class="training-workload-value"><strong>${currentValue}</strong><small>${workloadComparison(snapshots.current, snapshots.previous)}</small></div></div>`];
     });
     return `<section class="progress-training-workload-card" aria-labelledby="trainingWorkloadTitle">
-      <div class="progress-section-head"><div><span class="label">Training workload</span><h3 id="trainingWorkloadTitle">Training workload · Last ${selectedWindowDays} days</h3><p>Load × rep events from completed working sets. Resistance types are kept separate and do not estimate training stimulus.</p></div><span class="progress-window-caption">vs prior ${selectedWindowDays} days</span></div>
+      <div class="progress-section-head"><div><span class="label">Training workload</span><h3 id="trainingWorkloadTitle" tabindex="-1">Training workload · Last ${selectedWindowDays} days</h3><p>Load × rep events from completed working sets. Resistance types are kept separate and do not estimate training stimulus.</p></div><span class="progress-window-caption">vs prior ${selectedWindowDays} days</span></div>
       <div class="training-workload-list">${rows.join('') || '<div class="training-workload-empty"><strong>No load-volume workload in this window.</strong><span>Reps-only, duration, and distance work stay outside these load-volume families.</span></div>'}</div>
     </section>`;
   }
@@ -434,7 +447,10 @@ window.workoutProgress = (() => {
     const record = currentRecordFor(exercise);
     const recordNote = record?.recordType === 'indicated_load' ? '<small class="record-qualification">Highest indicated load recorded for this exact exercise in this profile; machine setups may differ.</small>' : '';
     preview.className = 'progress-preview';
-    preview.innerHTML = `<div class="progress-preview-copy"><span class="exercise-muscle">${context.escapeHtml(exercise.muscle)}</span><h3>${context.escapeHtml(exercise.name)}</h3><p>${trendText(sessions)}</p>${recordNote}</div><div class="progress-preview-stats"><div><span>${context.performanceSetCaption(best, sessions.some(session => session.missingMeasurementCount))}</span><strong>${context.escapeHtml(setLabel(exercise, best))}</strong></div><div><span>${context.escapeHtml(record?.recordLabel || 'Performance Record')}</span><strong>${context.escapeHtml(recordValue(record))}</strong></div><div><span>Latest e1RM</span><strong>${latest.estimated1RM === null ? '—' : units.formatLoad(latest.estimated1RM, state())}</strong></div></div>`;
+    const chart = sessions.length > 1 && sessions.every(session =>
+      !session.missingMeasurementCount && Number.isFinite(session.estimated1RM))
+      ? progressChart(sessions) : '';
+    preview.innerHTML = `<div class="progress-preview-copy"><span class="exercise-muscle">${context.escapeHtml(exercise.muscle)}</span><h3>${context.escapeHtml(exercise.name)}</h3><p>${trendText(sessions)}</p>${recordNote}</div>${chart}<div class="progress-preview-stats"><div><span>${context.performanceSetCaption(best, sessions.some(session => session.missingMeasurementCount))}</span><strong>${context.escapeHtml(setLabel(exercise, best))}</strong></div><div><span>${context.escapeHtml(record?.recordLabel || 'Performance Record')}</span><strong>${context.escapeHtml(recordValue(record))}</strong></div><div><span>Latest e1RM</span><strong>${latest.estimated1RM === null ? '—' : units.formatLoad(latest.estimated1RM, state())}</strong></div></div>`;
   }
 
   function renderProgressDashboard() {
@@ -451,10 +467,11 @@ window.workoutProgress = (() => {
 
     panel.className = 'progress-dashboard-panel';
     panel.innerHTML = `<div class="progress-dashboard-head">
-      <div><span class="label">Training signal</span><h2>${selectedWindowDays}-day progress</h2><p>Derived from completed working sets. Warm-ups stay out of the math.</p></div>
+      <div><span class="label">Overview</span><h2>${selectedWindowDays}-day progress</h2><p>Completed working sets only</p></div>
       <div class="progress-window-toggle" role="group" aria-label="Progress time window">
-        <button type="button" data-progress-window="7" class="${selectedWindowDays === 7 ? 'active' : ''}" aria-pressed="${selectedWindowDays === 7}">7D</button>
-        <button type="button" data-progress-window="30" class="${selectedWindowDays === 30 ? 'active' : ''}" aria-pressed="${selectedWindowDays === 30}">30D</button>
+        <button type="button" data-progress-window="7" class="${selectedWindowDays === 7 ? 'active' : ''}" aria-pressed="${selectedWindowDays === 7}" aria-label="7 days">7D</button>
+        <button type="button" data-progress-window="30" class="${selectedWindowDays === 30 ? 'active' : ''}" aria-pressed="${selectedWindowDays === 30}" aria-label="30 days">30D</button>
+        <button type="button" data-progress-window="90" class="${selectedWindowDays === 90 ? 'active' : ''}" aria-pressed="${selectedWindowDays === 90}" aria-label="90 days">90D</button>
       </div>
     </div>
     <div class="progress-overview-grid" aria-label="Progress overview">
@@ -462,14 +479,14 @@ window.workoutProgress = (() => {
       <article><span>Working sets</span><strong>${summary.workingSets}</strong><small>warm-ups excluded</small></article>
       <article><span>Records</span><strong>${summary.records}</strong><small>typed record events</small></article>
     </div>
+    <section class="progress-strength-card">
+      <div class="progress-section-head"><h3>Movement</h3><span class="label">All dates</span></div>
+      ${exercises.length ? `<div class="progress-picker"><label class="search-box"><span class="sr-only">Logged movement</span><select id="progressExerciseSelect" aria-label="Choose exercise progress">${exercises.map(exercise => `<option value="${exercise.id}" ${exercise.id === selectedExercise ? 'selected' : ''}>${context.escapeHtml(exercise.name)}</option>`).join('')}</select></label><button id="openSelectedProgress" class="secondary" type="button">Details</button></div><div id="progressPreview" class="progress-preview"></div>` : '<div id="progressPreview" class="progress-preview empty">Finish a workout and your movement trends will begin here.</div>'}
+    </section>
     ${trainingWorkloadMarkup()}
-    <section class="progress-workload-card">
+    <section class="progress-workload-card" id="bodyMapSection" tabindex="-1">
       <div class="progress-section-head"><div><span class="label">Primary working-set exposure</span><h3>Body Map</h3><p>Stronger shading means more completed primary working sets. Secondary roles and warm-ups are excluded. This shows exposure, not growth, recovery or readiness.</p></div><span class="progress-window-caption">Last ${selectedWindowDays} days</span></div>
       <div class="muscle-workload-layout">${muscleMapSvg(groups)}<div id="progressMuscleDetail" aria-live="polite" aria-atomic="true">${muscleDetailMarkup(groups)}</div></div>
-    </section>
-    <section class="progress-strength-card">
-      <div class="progress-section-head"><div><span class="label">Movement record</span><h3>Movement progress.</h3><p>Strength and workload trends stay isolated to the exact exercise.</p></div></div>
-      ${exercises.length ? `<div class="progress-picker"><label class="search-box"><span>Logged movement</span><select id="progressExerciseSelect" aria-label="Choose exercise progress">${exercises.map(exercise => `<option value="${exercise.id}" ${exercise.id === selectedExercise ? 'selected' : ''}>${context.escapeHtml(exercise.name)}</option>`).join('')}</select></label><button id="openSelectedProgress" class="secondary" type="button">Open movement details</button></div><div id="progressPreview" class="progress-preview"></div>` : '<div id="progressPreview" class="progress-preview empty">Finish a workout and your movement trends will begin here.</div>'}
     </section>`;
 
     if (selectedExercise) renderProgressPreview(selectedExercise);
@@ -728,9 +745,22 @@ window.workoutProgress = (() => {
       document.querySelector('[data-anatomy-view="' + selectedAnatomyView + '"]')?.focus({ preventScroll: true });
       return;
     }
+    if (event.target.closest('#progressCalendar')) {
+      openHistoryArchive('calendar');
+      return;
+    }
+    const jump = event.target.closest('[data-progress-section]');
+    if (jump) {
+      const target = document.getElementById(jump.dataset.progressSection);
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'start', behavior: 'instant' });
+      return;
+    }
     const windowButton = event.target.closest('[data-progress-window]');
     if (windowButton) {
-      selectedWindowDays = Number(windowButton.dataset.progressWindow) === 30 ? 30 : 7;
+      const days = Number(windowButton.dataset.progressWindow);
+      if (![7, 30, 90].includes(days)) return;
+      selectedWindowDays = days;
       selectedMuscle = null;
       renderProgressDashboard();
       document.querySelector(`[data-progress-window="${selectedWindowDays}"]`)?.focus({ preventScroll: true });
@@ -845,6 +875,7 @@ window.workoutProgress = (() => {
   function afterFullRender({ activeWorkout }) {
     renderProgressDashboard();
     renderTodayMovement();
+    renderRecentTraining();
     renderCompactHistory();
     if (elements().archive?.hidden === false) {
       renderHistoryArchive();

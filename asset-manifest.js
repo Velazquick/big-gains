@@ -140,7 +140,11 @@
     ...authSetupScripts.filter(path => !revisionedScripts.includes(path)),
     './manifest.webmanifest',
     './icon.svg',
-    './assets/timer-ready.wav'
+    './assets/timer-ready.wav',
+    './assets/steel.webp',
+    './assets/barlow-condensed-bold.woff2',
+    './assets/manrope-medium.woff2',
+    './assets/manrope-bold.woff2'
   ];
 
   if (new Set(coreAssets).size !== coreAssets.length) {

@@ -65,6 +65,12 @@ for (const profile of ['jorge','alexa']) for (const name of names) {
     await page.screenshot({path:info.outputPath(`${profile}-${name}-settings.png`),animations:'disabled'});
     await page.locator('.bottom-nav [data-view="train"]').click();
     await expect(page.locator('#viewTrain')).toBeVisible();
+    const activeTab = await page.locator('.bottom-nav [aria-current="page"]').evaluate(button => {
+      const style = getComputedStyle(button);
+      return { ink: style.color, background: style.backgroundColor, nav: getComputedStyle(button.parentElement).backgroundColor };
+    });
+    expect(activeTab.background).toBe('rgba(0, 0, 0, 0)');
+    expect(contrast(activeTab.ink, activeTab.nav)).toBeGreaterThanOrEqual(4.5);
     await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
     await page.screenshot({path:info.outputPath(`${profile}-${name}-train.png`),animations:'disabled'});
     await page.locator('.bottom-nav [data-view="progress"]').click();
